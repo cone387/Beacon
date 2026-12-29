@@ -1,0 +1,11 @@
+services:
+  beacon:
+    build: .
+    container_name: beacon
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${BEACON_PORT:-8720}:${BEACON_PORT:-8720}"
+    volumes:
+      - ./data:/app/data

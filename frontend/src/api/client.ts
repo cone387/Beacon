@@ -1,0 +1,85 @@
+import type {
+  ApprovalAction,
+  CardButton,
+  ChannelItem,
+  FeedbackEntry,
+  HealthInfo,
+  MetricSnapshot,
+  ProjectDetail,
+  ProjectSummary,
+  TaskItem,
+} from '../types'
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init,
+  })
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(text || `HTTP ${res.status}`)
+  }
+  if (res.status === 204) return undefined as T
+  return res.json() as Promise<T>
+}
+
+export const api = {
+  health: () => request<HealthInfo>('/api/v1/health'),
+  listProjects: () => request<ProjectSummary[]>('/api/v1/projects'),
+  getProject: (slug: string) => request<ProjectDetail>(`/api/v1/projects/${slug}`),
+  createProject: (body: {
+    slug: string
+    name: string
+    repo: string
+    local_path: string
+    homepage_url: string
+    facts_md?: string
+  }) => request<ProjectDetail>('/api/v1/projects', { method: 'POST', body: JSON.stringify(body) }),
+  updateProject: (slug: string, body: Partial<ProjectDetail>) =>
+    request<ProjectDetail>(`/api/v1/projects/${slug}`, { method: 'PATCH', body: JSON.stringify(body) }),
+
+  listTasks: (slug: string) => request<TaskItem[]>(`/api/v1/projects/${slug}/tasks`),
+  createTask: (
+    slug: string,
+    body: { code: string; lane: 'engineering' | 'growth'; tier: number; priority: number; title: string; rationale?: string },
+  ) => request<TaskItem>(`/api/v1/projects/${slug}/tasks`, { method: 'POST', body: JSON.stringify(body) }),
+  updateTask: (slug: string, id: number, body: Partial<TaskItem>) =>
+    request<TaskItem>(`/api/v1/projects/${slug}/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+
+  listChannels: (slug: string) => request<ChannelItem[]>(`/api/v1/projects/${slug}/channels`),
+  publishChannel: (slug: string, key: string, body: { post_url: string; event_note: string }) =>
+    request<ChannelItem>(`/api/v1/projects/${slug}/channels/${key}/publish`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  listActions: (projectSlug?: string) =>
+    request<ApprovalAction[]>(projectSlug ? `/api/v1/actions?project_slug=${encodeURIComponent(projectSlug)}` : '/api/v1/actions'),
+  createAction: (
+    slug: string,
+    body: {
+      kind: string
+      target_code: string
+      title: string
+      summary: string
+      detail?: string
+      reference_url?: string
+      buttons: CardButton[]
+      send_feishu_card: boolean
+      also_remind: boolean
+    },
+  ) => request<ApprovalAction>(`/api/v1/projects/${slug}/actions`, { method: 'POST', body: JSON.stringify(body) }),
+  resolveAction: (actionId: string, body: { choice: string; choice_label: string; resolved_via?: string }) =>
+    request<ApprovalAction>(`/api/v1/actions/${actionId}/resolve`, { method: 'POST', body: JSON.stringify(body) }),
+
+  listMetrics: (slug: string) => request<MetricSnapshot[]>(`/api/v1/projects/${slug}/metrics`),
+  collectMetrics: (slug: string) => request<MetricSnapshot>(`/api/v1/projects/${slug}/collect`, { method: 'POST' }),
+
+  listFeedback: (slug: string) => request<FeedbackEntry[]>(`/api/v1/projects/${slug}/feedback`),
+  createFeedback: (
+    slug: string,
+    body: { category: FeedbackEntry['category']; source: string; content: string; source_url?: string },
+  ) => request<FeedbackEntry>(`/api/v1/projects/${slug}/feedback`, { method: 'POST', body: JSON.stringify(body) }),
+  updateFeedback: (slug: string, id: number, body: { status: string }) =>
+    request<FeedbackEntry>(`/api/v1/projects/${slug}/feedback/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+}

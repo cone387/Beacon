@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class OrmModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+# --- Projects ---
+class ProjectCreate(BaseModel):
+    slug: str = Field(..., min_length=2, max_length=64, pattern=r"^[a-z0-9][a-z0-9-_]*$")
+    name: str = Field(..., min_length=1, max_length=120)
+    repo: str = Field(..., min_length=3, max_length=160)
+    local_path: str = ""
+    homepage_url: str = ""
+    demo_url: str = ""
+    phase: str = "seed-launch"
+    autonomy_mode: str = "autonomous_first"
+    facts_md: str = ""
+    seed_default_channels: bool = True
+
+
+class ProjectUpdate(BaseModel):
+    name: str | None = None
+    repo: str | None = None
+    local_path: str | None = None
+    homepage_url: str | None = None
+    demo_url: str | None = None
+    phase: str | None = None
+    autonomy_mode: str | None = None
+    facts_md: str | None = None
+    is_active: bool | None = None
+
+
+class ProjectSummary(OrmModel):
+    id: int
+    slug: str
+    name: str
+    repo: str
+    local_path: str
+    homepage_url: str
+    demo_url: str
+    phase: str
+    autonomy_mode: str
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+    latest_stars: int = 0
+    latest_open_issues: int = 0
+    latest_site_ok: bool | None = None
+    pending_actions_count: int = 0
+    ready_channels_count: int = 0
+
+
+class ProjectDetail(ProjectSummary):
+    facts_md: str
+
+
+# --- Tasks ---
+class TaskCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=32)
+    lane: str = Field(..., pattern=r"^(engineering|growth)$")
+    tier: int = Field(default=1, ge=1, le=3)
+    priority: int = Field(default=10, ge=1, le=999)
+    title: str = Field(..., min_length=1, max_length=240)
+    status: str = "pending"
+    channel_key: str = ""
+    branch: str = ""
+    pr_url: str = ""
+    artifact_path: str = ""
+    rationale: str = ""
+
+
+class TaskUpdate(BaseModel):
+    title: str | None = None
+    tier: int | None = None
+    priority: int | None = None
+    status: str | None = None
+    channel_key: str | None = None
+    branch: str | None = None
+    pr_url: str | None = None
+    artifact_path: str | None = None
+    rationale: str | None = None
+    selected_option: str | None = None
+
+
+class TaskOut(OrmModel):
+    id: int
+    project_id: int
+    code: str
+    lane: str
+    tier: int
+    priority: int
+    title: str
+    status: str
+    channel_key: str
+    branch: str
+    pr_url: str
+    artifact_path: str
+    rationale: str
+    selected_option: str
+    created_at: datetime
+    updated_at: datetime
+
+
+# --- Channels ---
+class ChannelCreate(BaseModel):
+    channel_key: str = Field(..., min_length=1, max_length=64)
+    label: str = Field(..., min_length=1, max_length=120)
+    url: str = ""
+    mode: str = "autonomous_browser_with_handoff"
+    cooldown_days: int = Field(default=30, ge=1, le=365)
+    status: str = "ready"
+    notes: str = ""
+
+
+class ChannelUpdate(BaseModel):
+    label: str | None = None
+    url: str | None = None
+    mode: str | None = None
+    cooldown_days: int | None = None
+    status: str | None = None
+    last_post_url: str | None = None
+    notes: str | None = None
+
+
+class ChannelPublishIn(BaseModel):
+    post_url: str = Field(..., min_length=5, max_length=300)
+    event_note: str = ""
+
+
+class ChannelOut(OrmModel):
+    id: int
+    project_id: int
+    channel_key: str
+    label: str
+    url: str
+    mode: str
+    cooldown_days: int
+    status: str
+    last_posted_at: datetime | None
+    last_post_url: str
+    notes: str
+    updated_at: datetime
+    cooldown_remaining_days: int = 0
+    is_eligible: bool = True
+
+
+# --- Approval Actions ---
+class CardButton(BaseModel):
+    label: str
+    choice: str
+    type: str = "default"
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+class ActionCreateIn(BaseModel):
+    action_id: str | None = None
+    kind: str = Field(..., pattern=r"^(approve_proposal|merge_pr|approve_growth|submit_code|generic)$")
+    target_code: str = ""
+    title: str = Field(..., min_length=1, max_length=240)
+    summary: str = ""
+    detail: str = ""
+    reference_url: str = ""
+    buttons: list[CardButton] = Field(default_factory=list)
+    send_feishu_card: bool = True
+    also_remind: bool = True
+
+
+class ActionResolveIn(BaseModel):
+    choice: str
+    choice_label: str = ""
+    resolved_via: str = "web_ui"
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+class ActionOut(OrmModel):
+    id: int
+    action_id: str
+    project_id: int
+    project_slug: str = ""
+    project_name: str = ""
+    kind: str
+    target_code: str
+    title: str
+    summary: str
+    detail: str
+    reference_url: str
+    buttons: list[dict[str, Any]]
+    feishu_message_id: str
+    status: str
+    choice: str
+    choice_label: str
+    resolved_via: str
+    created_at: datetime
+    resolved_at: datetime | None
+
+
+# --- Metrics & Feedback ---
+class MetricCreateIn(BaseModel):
+    stars: int = 0
+    forks: int = 0
+    open_issues: int = 0
+    open_prs: int = 0
+    license_spdx: str = ""
+    site_ok: bool = True
+    site_latency_ms: int = 0
+    event_note: str = ""
+
+
+class MetricOut(OrmModel):
+    id: int
+    project_id: int
+    recorded_at: datetime
+    stars: int
+    forks: int
+    open_issues: int
+    open_prs: int
+    license_spdx: str
+    site_ok: bool
+    site_latency_ms: int
+    event_note: str
+
+
+class FeedbackCreateIn(BaseModel):
+    category: str = Field(default="feature_request", pattern=r"^(bug|conversion_blocker|feature_request|testimonial)$")
+    source: str = "manual"
+    content: str = Field(..., min_length=1)
+    source_url: str = ""
+
+
+class FeedbackUpdateIn(BaseModel):
+    status: str | None = None
+    category: str | None = None
+
+
+class FeedbackOut(OrmModel):
+    id: int
+    project_id: int
+    category: str
+    source: str
+    content: str
+    source_url: str
+    status: str
+    created_at: datetime
+
+
+class OpsImportIn(BaseModel):
+    ops_dir: str = r"C:\codespace\bbtalk-ops"
+    slug: str = "bbtalk"

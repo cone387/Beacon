@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base, get_db
+from app.main import app
+
+
+def _make_client() -> TestClient:
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        future=True,
+    )
+    Base.metadata.create_all(bind=engine)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+    def override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    return TestClient(app)
+
+
+def test_full_control_plane_flow():
+    client = _make_client()
+
+    # 1. Health
+    h = client.get("/api/v1/health")
+    assert h.status_code == 200
+    assert h.json()["ok"] is True
+
+    # 2. Create project with default channels
+    p = client.post(
+        "/api/v1/projects",
+        json={
+            "slug": "demo-proj",
+            "name": "DemoProj",
+            "repo": "cone387/DemoProj",
+            "homepage_url": "https://example.com",
+            "facts_md": "# Facts\nReal feature only.",
+        },
+    )
+    assert p.status_code == 201
+    assert p.json()["ready_channels_count"] >= 5
+
+    # 3. Create engineering & growth tasks
+    t1 = client.post(
+        "/api/v1/projects/demo-proj/tasks",
+        json={"code": "E1", "lane": "engineering", "tier": 2, "priority": 1, "title": "Add live demo"},
+    )
+    assert t1.status_code == 201
+    t2 = client.post(
+        "/api/v1/projects/demo-proj/tasks",
+        json={"code": "G1", "lane": "growth", "tier": 1, "priority": 1, "title": "Launch on V2EX", "channel_key": "v2ex"},
+    )
+    assert t2.status_code == 201
+
+    # 4. Create approval action (without external network call) and resolve it
+    a = client.post(
+        "/api/v1/projects/demo-proj/actions",
+        json={
+            "action_id": "act-test-1",
+            "kind": "approve_proposal",
+            "target_code": "E1",
+            "title": "Approve E1",
+            "summary": "Pick plan A or B",
+            "buttons": [
+                {"label": "Plan A", "choice": "plan_a", "type": "primary"},
+                {"label": "Defer", "choice": "defer", "type": "danger"},
+            ],
+            "send_feishu_card": False,
+            "also_remind": False,
+        },
+    )
+    assert a.status_code == 201
+    assert a.json()["status"] == "pending"
+
+    r = client.post(
+        "/api/v1/actions/act-test-1/resolve",
+        json={"choice": "plan_a", "choice_label": "Plan A", "resolved_via": "test_silent"},
+    )
+    assert r.status_code == 200
+    assert r.json()["status"] == "resolved"
+    assert r.json()["choice"] == "plan_a"
+
+    # Task E1 should automatically transition to approved
+    tasks = client.get("/api/v1/projects/demo-proj/tasks?lane=engineering").json()
+    assert tasks[0]["status"] == "approved"
+    assert tasks[0]["selected_option"] == "plan_a"
+
+    # 5. Publish on V2EX channel and verify cooldown lock activates
+    pub = client.post(
+        "/api/v1/projects/demo-proj/channels/v2ex/publish",
+        json={"post_url": "https://www.v2ex.com/t/123456", "event_note": "V2EX 首发"},
+    )
+    assert pub.status_code == 200
+    assert pub.json()["is_eligible"] is False
+    assert pub.json()["cooldown_remaining_days"] >= 29
+
+    # Metrics should include the publish event anchor
+    metrics = client.get("/api/v1/projects/demo-proj/metrics").json()
+    assert len(metrics) == 1
+    assert metrics[0]["event_note"] == "V2EX 首发"
+
+    # 6. Feedback CRUD
+    fb = client.post(
+        "/api/v1/projects/demo-proj/feedback",
+        json={"category": "feature_request", "source": "v2ex", "content": "Need Flomo import"},
+    )
+    assert fb.status_code == 201
+    fb_id = fb.json()["id"]
+    upd = client.patch(f"/api/v1/projects/demo-proj/feedback/{fb_id}", json={"status": "triaged"})
+    assert upd.status_code == 200
+    assert upd.json()["status"] == "triaged"
