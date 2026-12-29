@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..models import ApprovalAction, Project, TaskItem
+from ..models import ApprovalAction, ChannelState, Project, TaskItem
 from .notifier import send_reminders
 
 logger = logging.getLogger("beacon.actions")
@@ -57,6 +57,24 @@ def resolve_action_in_db(
             task.selected_option = choice
         elif action.kind == "merge_pr" and choice == "merge":
             task.status = "merging"
+
+    if action.kind == "channel_handoff" and action.target_code:
+        ch = db.scalar(
+            select(ChannelState).where(
+                ChannelState.project_id == action.project_id,
+                ChannelState.channel_key == action.target_code,
+            )
+        )
+        if ch is not None:
+            if choice in ("skip_blocked", "no_account", "invite_required"):
+                ch.status = "blocked_account"
+                ch.notes = f"通过飞书卡片标记跳过：{choice_label or choice}"
+            elif choice == "pause":
+                ch.status = "paused"
+                ch.notes = "通过飞书卡片暂缓"
+            elif choice == "resume":
+                ch.status = "ready"
+                ch.notes = "用户已完成登录/验证，等待继续推进"
 
     db.commit()
     db.refresh(action)

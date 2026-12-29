@@ -159,7 +159,7 @@ class CardButton(BaseModel):
 
 class ActionCreateIn(BaseModel):
     action_id: str | None = None
-    kind: str = Field(..., pattern=r"^(approve_proposal|merge_pr|approve_growth|submit_code|generic)$")
+    kind: str = Field(..., pattern=r"^(approve_proposal|merge_pr|approve_growth|channel_handoff|submit_code|generic)$")
     target_code: str = ""
     title: str = Field(..., min_length=1, max_length=240)
     summary: str = ""
