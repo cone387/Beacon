@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     public_base_url: str = ""
     database_url: str = ""
     beacon_api_token: str = ""
+    github_token: str = ""
     beacon_enable_feishu_bridge: bool = False
     beacon_profile_md_path: str = ""
 

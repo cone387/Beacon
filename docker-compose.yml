@@ -6,6 +6,12 @@ services:
     env_file:
       - .env
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:${BEACON_PORT:-8720}:${BEACON_PORT:-8720}"
+      - "${BIND_ADDRESS:-10.10.0.2}:${BEACON_PORT:-8720}:${BEACON_PORT:-8720}"
     volumes:
       - ./data:/app/data
+    networks:
+      - services-net
+
+networks:
+  services-net:
+    external: true

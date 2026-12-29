@@ -6,9 +6,11 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..models import ApprovalAction, Project, TaskItem
 from .notifier import send_reminders
 
@@ -84,23 +86,46 @@ def _run_post_resolve_hooks(
             pr_num = str(extra.get("pr_number") or target_code).lstrip("#")
             if not pr_num:
                 return
-            res = subprocess.run(
-                ["gh", "pr", "merge", pr_num, "-R", repo, "--squash", "--delete-branch"],
-                capture_output=True,
-                text=True,
-                timeout=45,
-            )
-            if res.returncode == 0 and local_path:
-                subprocess.run(
-                    ["git", "-C", local_path, "pull", "--ff-only"],
-                    check=False,
+            merged = False
+            err_msg = ""
+            if settings.github_token.strip():
+                headers = {
+                    "Accept": "application/vnd.github+json",
+                    "Authorization": f"Bearer {settings.github_token.strip()}",
+                    "User-Agent": "Beacon-ControlPlane",
+                }
+                with httpx.Client(timeout=20.0) as client:
+                    r = client.put(
+                        f"https://api.github.com/repos/{repo}/pulls/{pr_num}/merge",
+                        headers=headers,
+                        json={"merge_method": "squash"},
+                    )
+                    if r.status_code in (200, 201):
+                        merged = True
+                    else:
+                        err_msg = r.text[:160]
+            else:
+                res = subprocess.run(
+                    ["gh", "pr", "merge", pr_num, "-R", repo, "--squash", "--delete-branch"],
                     capture_output=True,
                     text=True,
-                    timeout=30,
+                    timeout=45,
                 )
-                send_reminders(f"[{project_slug}] PR #{pr_num} 已自动合并", "已按审批放行完成 squash merge 并同步主分支。")
-            elif res.returncode != 0:
-                send_reminders(f"[{project_slug}] PR #{pr_num} 合并失败", (res.stderr or res.stdout or "gh error")[:160])
+                merged = res.returncode == 0
+                err_msg = (res.stderr or res.stdout or "gh error")[:160]
+
+            if merged:
+                if local_path:
+                    subprocess.run(
+                        ["git", "-C", local_path, "pull", "--ff-only"],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                send_reminders(f"[{project_slug}] PR #{pr_num} 已自动合并", "已按审批放行完成 squash merge。")
+            else:
+                send_reminders(f"[{project_slug}] PR #{pr_num} 合并失败", err_msg)
 
         elif kind in ("approve_proposal", "approve_growth") and choice not in ("defer", "skip", "reject"):
             prompt = (
