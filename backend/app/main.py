@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.sessions import SessionMiddleware
 
-from .api.router import router as api_router
+from .api.auth import auth_router
+from .api.router import public_router, router as api_router
 from .config import ROOT_DIR, settings
 from .database import init_db
 from .services.feishu_bridge import feishu_bridge
@@ -26,7 +27,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Beacon",
     description="Multi-project autonomous growth & launch control plane",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 
@@ -38,18 +39,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.effective_session_secret,
+    session_cookie="beacon_session",
+    same_site="lax",
+    https_only=settings.public_base_url.startswith("https://"),
+    max_age=7 * 24 * 3600,
+)
 
-@app.middleware("http")
-async def optional_api_token_guard(request: Request, call_next):
-    token = settings.beacon_api_token.strip()
-    if token and request.url.path.startswith("/api/v1") and request.url.path != "/api/v1/health":
-        auth = request.headers.get("Authorization", "")
-        header_token = request.headers.get("X-Beacon-Token", "")
-        if auth != f"Bearer {token}" and header_token != token:
-            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
-    return await call_next(request)
-
-
+app.include_router(public_router)
+app.include_router(auth_router)
 app.include_router(api_router)
 
 if FRONTEND_DIST.exists():

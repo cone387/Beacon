@@ -11,6 +11,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
+from .auth import require_auth
 from ..models import (
     ApprovalAction,
     ChannelState,
@@ -46,7 +47,8 @@ from ..services.collector import collect_project_metrics
 from ..services.feishu_bridge import feishu_bridge
 from ..services.notifier import send_feishu_card, send_reminders
 
-router = APIRouter(prefix="/api/v1")
+router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_auth)])
+public_router = APIRouter(prefix="/api/v1")
 
 DEFAULT_CHANNELS: list[dict[str, Any]] = [
     {"channel_key": "v2ex", "label": "V2EX (/go/share)", "url": "https://www.v2ex.com/go/share", "cooldown_days": 30, "mode": "autonomous_browser_with_handoff"},
@@ -162,7 +164,7 @@ def _action_to_out(db: Session, a: ApprovalAction) -> ActionOut:
 
 
 # --- Health ---
-@router.get("/health")
+@public_router.get("/health")
 def health(db: Session = Depends(get_db)) -> dict[str, Any]:
     projects_count = len(db.scalars(select(Project.id)).all())
     pending_count = len(db.scalars(select(ApprovalAction.id).where(ApprovalAction.status == "pending")).all())

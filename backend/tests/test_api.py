@@ -121,3 +121,31 @@ def test_full_control_plane_flow():
     upd = client.patch(f"/api/v1/projects/demo-proj/feedback/{fb_id}", json={"status": "triaged"})
     assert upd.status_code == 200
     assert upd.json()["status"] == "triaged"
+
+
+def test_oidc_and_api_token_protection(monkeypatch):
+    from app.config import settings
+
+    client = _make_client()
+    monkeypatch.setattr(settings, "oidc_issuer", "https://auth.example.com/application/o/beacon/")
+    monkeypatch.setattr(settings, "oidc_client_id", "beacon-client")
+    monkeypatch.setattr(settings, "beacon_api_token", "secret-agent-token")
+
+    # 1. Public endpoints remain accessible
+    assert client.get("/api/v1/health").status_code == 200
+    me = client.get("/api/v1/auth/me")
+    assert me.status_code == 200
+    assert me.json()["oidc_enabled"] is True
+    assert me.json()["authenticated"] is False
+
+    # 2. Protected API returns 401 without session or token
+    assert client.get("/api/v1/projects").status_code == 401
+
+    # 3. Valid machine API token passes
+    ok = client.get("/api/v1/projects", headers={"Authorization": "Bearer secret-agent-token"})
+    assert ok.status_code == 200
+
+    # 4. Invalid token fails
+    bad = client.get("/api/v1/projects", headers={"Authorization": "Bearer wrong"})
+    assert bad.status_code == 401
+

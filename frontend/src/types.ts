@@ -1,3 +1,18 @@
+export interface AuthUser {
+  sub: string
+  username: string
+  email: string
+  name: string
+}
+
+export interface AuthState {
+  oidc_enabled: boolean
+  authenticated: boolean
+  user: AuthUser | null
+  login_url: string
+  logout_url: string
+}
+
 export interface HealthInfo {
   ok: boolean
   projects_count: number

@@ -1,5 +1,6 @@
 import type {
   ApprovalAction,
+  AuthState,
   CardButton,
   ChannelItem,
   FeedbackEntry,
@@ -12,6 +13,7 @@ import type {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
   })
@@ -24,6 +26,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  authMe: () => request<AuthState>('/api/v1/auth/me'),
+  logout: () => request<{ ok: boolean; end_session_url: string }>('/api/v1/auth/logout', { method: 'POST' }),
   health: () => request<HealthInfo>('/api/v1/health'),
   listProjects: () => request<ProjectSummary[]>('/api/v1/projects'),
   getProject: (slug: string) => request<ProjectDetail>(`/api/v1/projects/${slug}`),

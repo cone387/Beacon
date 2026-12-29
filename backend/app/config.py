@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import re
+import secrets
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = ROOT_DIR / "data" / "beacon.db"
+_FALLBACK_SESSION_SECRET = secrets.token_urlsafe(32)
 
 
 class Settings(BaseSettings):
@@ -17,10 +19,19 @@ class Settings(BaseSettings):
 
     beacon_host: str = "0.0.0.0"
     beacon_port: int = 8720
+    public_base_url: str = ""
     database_url: str = ""
     beacon_api_token: str = ""
     beacon_enable_feishu_bridge: bool = False
     beacon_profile_md_path: str = ""
+
+    # Authentik / OIDC 统一登录配置（标准环境变量名）
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_redirect_uri: str = ""
+    oidc_allowed_users: str = ""
+    session_secret: str = ""
 
     feishu_app_id: str = ""
     feishu_app_secret: str = ""
@@ -46,6 +57,18 @@ class Settings(BaseSettings):
             return self.database_url.strip()
         DEFAULT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
         return f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
+
+    @property
+    def oidc_enabled(self) -> bool:
+        return bool(self.oidc_issuer.strip() and self.oidc_client_id.strip())
+
+    @property
+    def effective_session_secret(self) -> str:
+        return self.session_secret.strip() or _FALLBACK_SESSION_SECRET
+
+    @property
+    def allowed_user_set(self) -> set[str]:
+        return {u.strip().lower() for u in self.oidc_allowed_users.split(",") if u.strip()}
 
     def resolved_notify_config(self) -> dict[str, str]:
         cfg = {
