@@ -28,6 +28,39 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   authMe: () => request<AuthState>('/api/v1/auth/me'),
   logout: () => request<{ ok: boolean; end_session_url: string }>('/api/v1/auth/logout', { method: 'POST' }),
+  passwordLogin: (body: { email: string; password: string }) =>
+    request<{ ok?: boolean; mfaRequired: boolean; mfaToken?: string; deviceClasses?: string[]; user?: AuthState['user'] }>(
+      '/auth/password-login',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  mfaVerify: (body: { mfaToken: string; code: string }) =>
+    request<{ ok: boolean; user: AuthState['user'] }>('/auth/mfa-verify', { method: 'POST', body: JSON.stringify(body) }),
+  sendLoginOtp: (body: { email: string }) =>
+    request<{ ok: boolean; otpToken: string; cooldownSeconds: number }>('/auth/otp-login/send', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  verifyLoginOtp: (body: { otpToken: string; code: string }) =>
+    request<{ ok: boolean; user: AuthState['user'] }>('/auth/otp-login/verify', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  register: (body: { email: string; name?: string; password: string }) =>
+    request<{
+      ok: boolean
+      verificationMethod: 'otp' | 'link' | 'none'
+      requiresEmailVerification: boolean
+      registerToken?: string
+      cooldownSeconds?: number
+      message: string
+    }>('/auth/register', { method: 'POST', body: JSON.stringify(body) }),
+  verifyRegister: (body: { registerToken: string; code: string }) =>
+    request<{ ok: boolean; user: AuthState['user'] }>('/auth/register/verify', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  forgotPassword: (body: { email: string }) =>
+    request<{ ok: boolean; message: string }>('/auth/forgot-password', { method: 'POST', body: JSON.stringify(body) }),
   health: () => request<HealthInfo>('/api/v1/health'),
   listProjects: () => request<ProjectSummary[]>('/api/v1/projects'),
   getProject: (slug: string) => request<ProjectDetail>(`/api/v1/projects/${slug}`),

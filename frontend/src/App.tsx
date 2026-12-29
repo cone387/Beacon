@@ -28,7 +28,7 @@ export default function App() {
     }
   }, [])
 
-  useEffect(() => {
+  const refreshAuth = useCallback(() => {
     api
       .authMe()
       .then((a) => {
@@ -43,7 +43,14 @@ export default function App() {
       })
   }, [loadHealth])
 
+  useEffect(() => {
+    refreshAuth()
+  }, [refreshAuth])
+
   const handleLogout = async () => {
+    if (auth?.user?.email) {
+      localStorage.setItem('beacon_remembered_email', auth.user.email)
+    }
     try {
       const res = await api.logout()
       if (res.end_session_url) {
@@ -65,7 +72,7 @@ export default function App() {
   }
 
   if (auth.oidc_enabled && !auth.authenticated) {
-    return <LoginGate loginUrl={auth.login_url} errorCode={authError} />
+    return <LoginGate loginUrl={auth.login_url} errorCode={authError} onAuthenticated={refreshAuth} />
   }
 
   return (

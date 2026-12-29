@@ -149,3 +149,16 @@ def test_oidc_and_api_token_protection(monkeypatch):
     bad = client.get("/api/v1/projects", headers={"Authorization": "Bearer wrong"})
     assert bad.status_code == 401
 
+    # 5. Headless endpoints validate email & password rules cleanly without external network
+    bad_email = client.post("/auth/password-login", json={"email": "not-an-email", "password": "secret"})
+    assert bad_email.status_code == 400
+    assert "邮箱" in bad_email.json()["detail"]
+
+    short_pw = client.post("/auth/register", json={"email": "user@cone387.top", "password": "123"})
+    assert short_pw.status_code == 400
+    assert "8 位" in short_pw.json()["detail"]
+
+    bad_otp = client.post("/auth/otp-login/verify", json={"otpToken": "expired-token", "code": "123456"})
+    assert bad_otp.status_code == 401
+
+

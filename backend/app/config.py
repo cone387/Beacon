@@ -33,6 +33,12 @@ class Settings(BaseSettings):
     oidc_redirect_uri: str = ""
     oidc_allowed_users: str = ""
     session_secret: str = ""
+    authentik_api_token: str = ""
+    authentik_app_group: str = "beacon-users"
+    authentik_auth_flow: str = "beacon-authentication"
+    authentik_otp_flow: str = "beacon-otp-login"
+    authentik_enroll_flow: str = "beacon-enrollment"
+    authentik_recovery_flow: str = "beacon-recovery"
 
     feishu_app_id: str = ""
     feishu_app_secret: str = ""

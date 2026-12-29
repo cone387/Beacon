@@ -9,6 +9,8 @@ services:
       - "${BIND_ADDRESS:-10.10.0.2}:${BEACON_PORT:-8720}:${BEACON_PORT:-8720}"
     volumes:
       - ./data:/app/data
+    extra_hosts:
+      - "auth.cone387.top:10.10.0.1"
     networks:
       - services-net
 
