@@ -109,8 +109,15 @@ export interface ApprovalAction {
   choice: string
   choice_label: string
   resolved_via: string
+  dispatch_status: 'none' | 'queued' | 'running' | 'done' | 'failed'
+  dispatch_runner: string
+  dispatch_conversation_id: string
+  execution_result: string
+  execution_url: string
   created_at: string
   resolved_at: string | null
+  dispatched_at: string | null
+  completed_at: string | null
 }
 
 export interface MetricSnapshot {

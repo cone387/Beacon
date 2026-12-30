@@ -177,6 +177,24 @@ class ActionResolveIn(BaseModel):
     extra: dict[str, Any] = Field(default_factory=dict)
 
 
+class ActionClaimIn(BaseModel):
+    runner_id: str = "local-runner"
+    conversation_id: str = ""
+    note: str = ""
+
+
+class ActionCompleteIn(BaseModel):
+    success: bool = True
+    result: str = ""
+    execution_url: str = ""
+    conversation_id: str = ""
+    notify: bool = True
+
+
+class ActionRequeueIn(BaseModel):
+    note: str = ""
+
+
 class ActionOut(OrmModel):
     id: int
     action_id: str
@@ -195,8 +213,15 @@ class ActionOut(OrmModel):
     choice: str
     choice_label: str
     resolved_via: str
+    dispatch_status: str = "none"
+    dispatch_runner: str = ""
+    dispatch_conversation_id: str = ""
+    execution_result: str = ""
+    execution_url: str = ""
     created_at: datetime
     resolved_at: datetime | None
+    dispatched_at: datetime | None = None
+    completed_at: datetime | None = None
 
 
 # --- Metrics & Feedback ---

@@ -77,7 +77,7 @@ class FeishuBridgeManager:
                     }
                 )
 
-            resolve_action_in_db(
+            updated = resolve_action_in_db(
                 db,
                 record,
                 choice=choice,
@@ -86,10 +86,16 @@ class FeishuBridgeManager:
                 extra=extra,
                 trigger_side_effects=True,
             )
+            if updated.dispatch_status == "queued":
+                dispatch_hint = "已进入本机执行队列，Runner 将在 1 分钟内自动接单并在完成后推送回执。"
+            elif updated.dispatch_status == "running":
+                dispatch_hint = "Beacon 服务端正在自动执行，完成后将推送回执。"
+            else:
+                dispatch_hint = updated.execution_result or "已同步写入 Beacon 看板。"
             card = self._build_resolved_card(
                 record.title,
                 record.summary,
-                f"**你的决定**：{choice_label}\n**状态**：已同步写入 Beacon 看板并触发后续执行。",
+                f"**你的决定**：{choice_label}\n**执行状态**：{dispatch_hint}",
                 action_id,
             )
             return P2CardActionTriggerResponse(

@@ -42,6 +42,14 @@ const STATUS_STYLE: Record<string, string> = {
   backlog: 'bg-slate-100 text-slate-500',
 }
 
+const DISPATCH_BADGE: Record<string, { label: string; cls: string }> = {
+  queued: { label: '排队待本机执行', cls: 'bg-sky-100 text-sky-800' },
+  running: { label: '本机执行中', cls: 'bg-indigo-100 text-indigo-800' },
+  done: { label: '已执行完成', cls: 'bg-emerald-100 text-emerald-800' },
+  failed: { label: '执行失败', cls: 'bg-rose-100 text-rose-800' },
+  none: { label: '未派发', cls: 'bg-slate-100 text-slate-600' },
+}
+
 interface Props {
   onToast: (msg: string) => void
   onGlobalChange: () => void
@@ -175,6 +183,19 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
       onToast(`已处理审批：${choiceLabel}`)
     } catch (err) {
       onToast(`操作失败: ${(err as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleRequeueAction = async (action: ApprovalAction) => {
+    setBusy(true)
+    try {
+      await api.requeueAction(action.action_id, { note: '从 Web 看板重新派发给本机 Runner' })
+      await load()
+      onToast(`已将 ${action.action_id} 重新加入本机执行队列`)
+    } catch (err) {
+      onToast(`重新派发失败: ${(err as Error).message}`)
     } finally {
       setBusy(false)
     }
@@ -488,11 +509,46 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                     ))}
                   </div>
                 ) : (
-                  <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-emerald-700">
-                    <CheckCircle2 className="h-4 w-4" />
-                    <span>决定：{a.choice_label || a.choice}</span>
-                    <span className="text-slate-400">来源：{a.resolved_via || 'unknown'}</span>
-                    {a.resolved_at && <span className="text-slate-400">{new Date(a.resolved_at).toLocaleString()}</span>}
+                  <div className="mt-3 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2.5 text-xs text-emerald-700">
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      <span>决定：{a.choice_label || a.choice}</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                          (DISPATCH_BADGE[a.dispatch_status] || DISPATCH_BADGE.none).cls
+                        }`}
+                      >
+                        {(DISPATCH_BADGE[a.dispatch_status] || DISPATCH_BADGE.none).label}
+                        {a.dispatch_status === 'running' && a.dispatch_runner ? ` (${a.dispatch_runner})` : ''}
+                      </span>
+                      <span className="text-slate-400">来源：{a.resolved_via || 'unknown'}</span>
+                      {a.resolved_at && <span className="text-slate-400">{new Date(a.resolved_at).toLocaleString()}</span>}
+                      {a.dispatch_status !== 'queued' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleRequeueAction(a)}
+                          className="ml-auto rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                        >
+                          重新派发
+                        </button>
+                      )}
+                    </div>
+                    {(a.execution_result || a.execution_url) && (
+                      <div className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                        {a.execution_result && <p className="whitespace-pre-wrap">{a.execution_result}</p>}
+                        {a.execution_url && (
+                          <a
+                            href={a.execution_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mt-1 inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline"
+                          >
+                            查看执行产出 <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

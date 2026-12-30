@@ -97,8 +97,17 @@ class ApprovalAction(Base):
     choice: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     choice_label: Mapped[str] = mapped_column(String(160), default="", nullable=False)
     resolved_via: Mapped[str] = mapped_column(String(32), default="", nullable=False)  # feishu_card | web_ui | api
+    dispatch_status: Mapped[str] = mapped_column(
+        String(24), default="none", nullable=False
+    )  # none | queued | running | done | failed
+    dispatch_runner: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    dispatch_conversation_id: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    execution_result: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    execution_url: Mapped[str] = mapped_column(String(300), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     project: Mapped["Project"] = relationship(back_populates="actions")
 

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import subprocess
 import threading
 from datetime import datetime, timezone
 from typing import Any
@@ -11,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..database import SessionLocal
 from ..models import ApprovalAction, ChannelState, Project, TaskItem
 from .notifier import send_reminders
 
@@ -27,7 +27,7 @@ def resolve_action_in_db(
     extra: dict[str, Any] | None = None,
     trigger_side_effects: bool = True,
 ) -> ApprovalAction:
-    """幂等更新审批动作并同步对应任务状态；Web 看板与飞书卡片共用此逻辑。"""
+    """幂等更新审批动作、同步任务/渠道状态，并写入执行派发队列；Web 看板与飞书卡片共用此逻辑。"""
     if action.status == "resolved":
         return action
 
@@ -68,96 +68,130 @@ def resolve_action_in_db(
         if ch is not None:
             if choice in ("skip_blocked", "no_account", "invite_required"):
                 ch.status = "blocked_account"
-                ch.notes = f"通过飞书卡片标记跳过：{choice_label or choice}"
+                ch.notes = f"通过审批标记跳过：{choice_label or choice}"
             elif choice == "pause":
                 ch.status = "paused"
-                ch.notes = "通过飞书卡片暂缓"
+                ch.notes = "通过审批暂缓"
             elif choice == "resume":
                 ch.status = "ready"
-                ch.notes = "用户已完成登录/验证，等待继续推进"
+                ch.notes = "用户已完成登录/验证，等待本机 Runner 续跑"
+
+    should_run_server_merge = False
+    if action.kind == "channel_handoff":
+        if choice == "resume":
+            action.dispatch_status = "queued"
+            action.execution_result = "已进入本机执行队列，等待 Runner 接单续跑"
+        elif choice in ("skip_blocked", "no_account", "invite_required"):
+            action.dispatch_status = "queued"
+            action.execution_result = "已标记跳过当前渠道，等待 Runner 自动切换下一棒"
+        else:
+            action.dispatch_status = "done"
+            action.completed_at = now
+            action.execution_result = f"已更新渠道状态：{choice_label or choice}"
+    elif action.kind in ("approve_proposal", "approve_growth"):
+        if choice in ("defer", "skip", "reject"):
+            action.dispatch_status = "done"
+            action.completed_at = now
+            action.execution_result = f"已按审批意见暂缓/跳过：{choice_label or choice}"
+        else:
+            action.dispatch_status = "queued"
+            action.execution_result = "已批准，等待本机 Runner 自动认领执行"
+    elif action.kind == "merge_pr":
+        if choice == "merge":
+            if trigger_side_effects and settings.github_token.strip():
+                action.dispatch_status = "running"
+                action.dispatch_runner = "beacon-server"
+                action.dispatched_at = now
+                action.execution_result = "Beacon 服务端正在通过 GitHub API 合并 PR..."
+                should_run_server_merge = True
+            else:
+                action.dispatch_status = "queued"
+                action.execution_result = "已批准合并，等待本机 Runner 执行"
+        else:
+            action.dispatch_status = "done"
+            action.completed_at = now
+            action.execution_result = f"已取消合并：{choice_label or choice}"
+    elif action.kind == "submit_code":
+        action.dispatch_status = "queued"
+        action.execution_result = "已回传验证码，等待本机 Runner 继续执行"
+    else:
+        action.dispatch_status = "done"
+        action.completed_at = now
+        action.execution_result = f"已记录决定：{choice_label or choice}"
 
     db.commit()
     db.refresh(action)
 
-    if trigger_side_effects and project is not None:
+    if should_run_server_merge and project is not None:
         threading.Thread(
-            target=_run_post_resolve_hooks,
-            args=(project.repo, project.local_path, project.slug, action.kind, action.target_code, choice, choice_label, extra or {}),
+            target=_run_server_pr_merge,
+            args=(action.action_id, project.repo, project.slug, action.target_code, extra or {}),
             daemon=True,
         ).start()
 
     return action
 
 
-def _run_post_resolve_hooks(
+def _run_server_pr_merge(
+    action_id: str,
     repo: str,
-    local_path: str,
     project_slug: str,
-    kind: str,
     target_code: str,
-    choice: str,
-    choice_label: str,
     extra: dict[str, Any],
 ) -> None:
+    pr_num = str(extra.get("pr_number") or target_code).lstrip("#")
+    merged = False
+    err_msg = ""
+    pr_url = f"https://github.com/{repo}/pull/{pr_num}" if pr_num else ""
     try:
-        if kind == "merge_pr" and choice == "merge":
-            pr_num = str(extra.get("pr_number") or target_code).lstrip("#")
-            if not pr_num:
-                return
-            merged = False
-            err_msg = ""
-            if settings.github_token.strip():
-                headers = {
-                    "Accept": "application/vnd.github+json",
-                    "Authorization": f"Bearer {settings.github_token.strip()}",
-                    "User-Agent": "Beacon-ControlPlane",
-                }
-                with httpx.Client(timeout=20.0) as client:
-                    r = client.put(
-                        f"https://api.github.com/repos/{repo}/pulls/{pr_num}/merge",
-                        headers=headers,
-                        json={"merge_method": "squash"},
-                    )
-                    if r.status_code in (200, 201):
-                        merged = True
-                    else:
-                        err_msg = r.text[:160]
-            else:
-                res = subprocess.run(
-                    ["gh", "pr", "merge", pr_num, "-R", repo, "--squash", "--delete-branch"],
-                    capture_output=True,
-                    text=True,
-                    timeout=45,
+        if not pr_num:
+            err_msg = "缺少 PR 编号"
+        else:
+            headers = {
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {settings.github_token.strip()}",
+                "User-Agent": "Beacon-ControlPlane",
+            }
+            with httpx.Client(timeout=20.0) as client:
+                r = client.put(
+                    f"https://api.github.com/repos/{repo}/pulls/{pr_num}/merge",
+                    headers=headers,
+                    json={"merge_method": "squash"},
                 )
-                merged = res.returncode == 0
-                err_msg = (res.stderr or res.stdout or "gh error")[:160]
-
-            if merged:
-                if local_path:
-                    subprocess.run(
-                        ["git", "-C", local_path, "pull", "--ff-only"],
-                        check=False,
-                        capture_output=True,
-                        text=True,
-                        timeout=30,
-                    )
-                send_reminders(f"[{project_slug}] PR #{pr_num} 已自动合并", "已按审批放行完成 squash merge。")
-            else:
-                send_reminders(f"[{project_slug}] PR #{pr_num} 合并失败", err_msg)
-
-        elif kind in ("approve_proposal", "approve_growth") and choice not in ("defer", "skip", "reject"):
-            prompt = (
-                f"Beacon 控制面通知：项目 {project_slug}（仓库 {repo}）的任务 {target_code} 已获批准"
-                f"（选择：{choice} / {choice_label}）。请拉取 Beacon 控制面最新状态并立即按规范推进执行。"
-            )
-            try:
-                subprocess.run(
-                    ["agentapi", "new-conversation", "--model=pro", "--", prompt],
-                    capture_output=True,
-                    text=True,
-                    timeout=25,
-                )
-            except FileNotFoundError:
-                logger.info("agentapi CLI not present in PATH; skipping auto-spawn")
+                if r.status_code in (200, 201):
+                    merged = True
+                else:
+                    err_msg = r.text[:200]
     except Exception as exc:
-        logger.exception("post-resolve hook error: %s", exc)
+        logger.exception("server pr merge error: %s", exc)
+        err_msg = str(exc)[:200]
+
+    db = SessionLocal()
+    try:
+        action = db.scalar(select(ApprovalAction).where(ApprovalAction.action_id == action_id))
+        if action is not None:
+            action.completed_at = datetime.now(timezone.utc)
+            action.execution_url = pr_url
+            if merged:
+                action.dispatch_status = "done"
+                action.execution_result = f"PR #{pr_num} 已通过 GitHub API 完成 squash merge"
+                if action.target_code:
+                    task = db.scalar(
+                        select(TaskItem).where(
+                            TaskItem.project_id == action.project_id,
+                            TaskItem.code == action.target_code,
+                        )
+                    )
+                    if task is not None:
+                        task.status = "merged"
+            else:
+                action.dispatch_status = "failed"
+                action.execution_result = f"PR #{pr_num} 合并失败：{err_msg}"
+            db.commit()
+    finally:
+        db.close()
+
+    if merged:
+        send_reminders(f"[{project_slug}] PR #{pr_num} 已自动合并", "已按审批放行完成 squash merge。", pr_url)
+    else:
+        send_reminders(f"[{project_slug}] PR #{pr_num} 合并失败", err_msg or "未知错误", pr_url)

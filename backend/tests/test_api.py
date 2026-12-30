@@ -162,3 +162,87 @@ def test_oidc_and_api_token_protection(monkeypatch):
     assert bad_otp.status_code == 401
 
 
+def test_action_dispatch_queue_lifecycle():
+    client = _make_client()
+
+    # Create project
+    p = client.post(
+        "/api/v1/projects",
+        json={"slug": "bbtalk-test", "name": "BBTalk", "repo": "cone387/BBTalk"},
+    )
+    assert p.status_code == 201
+
+    # Add bilibili channel
+    ch = client.post(
+        "/api/v1/projects/bbtalk-test/channels",
+        json={"channel_key": "bilibili", "label": "Bilibili", "url": "https://member.bilibili.com"},
+    )
+    assert ch.status_code == 201
+
+    # Create channel_handoff action
+    a = client.post(
+        "/api/v1/projects/bbtalk-test/actions",
+        json={
+            "action_id": "handoff-bili-1",
+            "kind": "channel_handoff",
+            "target_code": "bilibili",
+            "title": "B 站扫码接力",
+            "summary": "请扫码登录",
+            "buttons": [
+                {"label": "已扫码登录，继续", "choice": "resume", "type": "primary"},
+                {"label": "跳过换下一棒", "choice": "skip_blocked", "type": "danger"},
+            ],
+            "send_feishu_card": False,
+            "also_remind": False,
+        },
+    )
+    assert a.status_code == 201
+    assert a.json()["dispatch_status"] == "none"
+
+    # Resolve with resume -> enters dispatch queue
+    r = client.post(
+        "/api/v1/actions/handoff-bili-1/resolve",
+        json={"choice": "resume", "choice_label": "已扫码登录，继续", "resolved_via": "web_ui"},
+    )
+    assert r.status_code == 200
+    assert r.json()["dispatch_status"] == "queued"
+
+    # Dispatch queue returns it
+    q = client.get("/api/v1/actions/dispatch-queue")
+    assert q.status_code == 200
+    assert [x["action_id"] for x in q.json()] == ["handoff-bili-1"]
+
+    # Claim transitions queued -> running; second claim returns 409
+    c1 = client.post(
+        "/api/v1/actions/handoff-bili-1/claim",
+        json={"runner_id": "lingke-win-16g", "conversation_id": "conv-123"},
+    )
+    assert c1.status_code == 200
+    assert c1.json()["dispatch_status"] == "running"
+    assert c1.json()["dispatch_runner"] == "lingke-win-16g"
+
+    c2 = client.post("/api/v1/actions/handoff-bili-1/claim", json={"runner_id": "other"})
+    assert c2.status_code == 409
+
+    # Complete transitions running -> done
+    done = client.post(
+        "/api/v1/actions/handoff-bili-1/complete",
+        json={
+            "success": True,
+            "result": "视频已上传并填表完毕",
+            "execution_url": "https://member.bilibili.com/platform/upload/video/frame",
+            "notify": False,
+        },
+    )
+    assert done.status_code == 200
+    assert done.json()["dispatch_status"] == "done"
+    assert done.json()["execution_url"] == "https://member.bilibili.com/platform/upload/video/frame"
+
+    # Requeue puts it back in dispatch queue
+    rq = client.post("/api/v1/actions/handoff-bili-1/requeue", json={"note": "retry"})
+    assert rq.status_code == 200
+    assert rq.json()["dispatch_status"] == "queued"
+    q2 = client.get("/api/v1/actions/dispatch-queue")
+    assert [x["action_id"] for x in q2.json()] == ["handoff-bili-1"]
+
+

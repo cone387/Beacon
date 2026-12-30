@@ -108,6 +108,8 @@ export const api = {
   ) => request<ApprovalAction>(`/api/v1/projects/${slug}/actions`, { method: 'POST', body: JSON.stringify(body) }),
   resolveAction: (actionId: string, body: { choice: string; choice_label: string; resolved_via?: string }) =>
     request<ApprovalAction>(`/api/v1/actions/${actionId}/resolve`, { method: 'POST', body: JSON.stringify(body) }),
+  requeueAction: (actionId: string, body?: { note?: string }) =>
+    request<ApprovalAction>(`/api/v1/actions/${actionId}/requeue`, { method: 'POST', body: JSON.stringify(body || {}) }),
 
   listMetrics: (slug: string) => request<MetricSnapshot[]>(`/api/v1/projects/${slug}/metrics`),
   collectMetrics: (slug: string) => request<MetricSnapshot>(`/api/v1/projects/${slug}/collect`, { method: 'POST' }),

@@ -21,8 +21,11 @@ from ..models import (
     TaskItem,
 )
 from ..schemas import (
+    ActionClaimIn,
+    ActionCompleteIn,
     ActionCreateIn,
     ActionOut,
+    ActionRequeueIn,
     ActionResolveIn,
     ChannelCreate,
     ChannelOut,
@@ -158,8 +161,15 @@ def _action_to_out(db: Session, a: ApprovalAction) -> ActionOut:
         choice=a.choice,
         choice_label=a.choice_label,
         resolved_via=a.resolved_via,
+        dispatch_status=a.dispatch_status,
+        dispatch_runner=a.dispatch_runner,
+        dispatch_conversation_id=a.dispatch_conversation_id,
+        execution_result=a.execution_result,
+        execution_url=a.execution_url,
         created_at=a.created_at,
         resolved_at=a.resolved_at,
+        dispatched_at=a.dispatched_at,
+        completed_at=a.completed_at,
     )
 
 
@@ -351,14 +361,35 @@ def mark_channel_published(slug: str, channel_key: str, payload: ChannelPublishI
 
 # --- Approval Actions ---
 @router.get("/actions", response_model=list[ActionOut])
-def list_all_actions(status: str | None = None, project_slug: str | None = None, db: Session = Depends(get_db)):
+def list_all_actions(
+    status: str | None = None,
+    dispatch_status: str | None = None,
+    project_slug: str | None = None,
+    db: Session = Depends(get_db),
+):
     stmt = select(ApprovalAction)
     if status:
         stmt = stmt.where(ApprovalAction.status == status)
+    if dispatch_status:
+        stmt = stmt.where(ApprovalAction.dispatch_status == dispatch_status)
     if project_slug:
         proj = _get_project_or_404(db, project_slug)
         stmt = stmt.where(ApprovalAction.project_id == proj.id)
     stmt = stmt.order_by(desc(ApprovalAction.created_at)).limit(100)
+    return [_action_to_out(db, a) for a in db.scalars(stmt).all()]
+
+
+@router.get("/actions/dispatch-queue", response_model=list[ActionOut])
+def list_dispatch_queue(project_slug: str | None = None, limit: int = 10, db: Session = Depends(get_db)):
+    """返回已审批通过、等待本机 Runner 认领执行的动作队列（按审批先后 FIFO）。"""
+    stmt = select(ApprovalAction).where(
+        ApprovalAction.status == "resolved",
+        ApprovalAction.dispatch_status == "queued",
+    )
+    if project_slug:
+        proj = _get_project_or_404(db, project_slug)
+        stmt = stmt.where(ApprovalAction.project_id == proj.id)
+    stmt = stmt.order_by(ApprovalAction.resolved_at.asc(), ApprovalAction.id.asc()).limit(max(1, min(limit, 50)))
     return [_action_to_out(db, a) for a in db.scalars(stmt).all()]
 
 
@@ -426,6 +457,71 @@ def resolve_action(action_id: str, payload: ActionResolveIn, db: Session = Depen
         trigger_side_effects=(payload.resolved_via != "test_silent"),
     )
     return _action_to_out(db, updated)
+
+
+@router.post("/actions/{action_id}/claim", response_model=ActionOut)
+def claim_action(action_id: str, payload: ActionClaimIn, db: Session = Depends(get_db)):
+    """本机 Runner 原子认领待执行动作（queued -> running），防止并发重复执行。"""
+    action = db.scalar(select(ApprovalAction).where(ApprovalAction.action_id == action_id))
+    if action is None:
+        raise HTTPException(status_code=404, detail="Action not found")
+    if action.status != "resolved":
+        raise HTTPException(status_code=409, detail="Action is not resolved yet")
+    if action.dispatch_status != "queued":
+        raise HTTPException(status_code=409, detail=f"Action dispatch_status is '{action.dispatch_status}', not 'queued'")
+    action.dispatch_status = "running"
+    action.dispatch_runner = payload.runner_id or "local-runner"
+    if payload.conversation_id:
+        action.dispatch_conversation_id = payload.conversation_id
+    action.dispatched_at = datetime.now(timezone.utc)
+    action.execution_result = payload.note or f"已由 {action.dispatch_runner} 认领执行"
+    db.commit()
+    db.refresh(action)
+    return _action_to_out(db, action)
+
+
+@router.post("/actions/{action_id}/complete", response_model=ActionOut)
+def complete_action(action_id: str, payload: ActionCompleteIn, db: Session = Depends(get_db)):
+    """本机 Runner / Agent 回报执行结果（done / failed），可选自动推送飞书/Bark 回执。"""
+    action = db.scalar(select(ApprovalAction).where(ApprovalAction.action_id == action_id))
+    if action is None:
+        raise HTTPException(status_code=404, detail="Action not found")
+    action.dispatch_status = "done" if payload.success else "failed"
+    action.completed_at = datetime.now(timezone.utc)
+    if payload.result:
+        action.execution_result = payload.result
+    if payload.execution_url:
+        action.execution_url = payload.execution_url
+    if payload.conversation_id:
+        action.dispatch_conversation_id = payload.conversation_id
+    db.commit()
+    db.refresh(action)
+
+    if payload.notify:
+        proj = db.get(Project, action.project_id)
+        prefix = f"[{proj.name}] " if proj else ""
+        icon = "✅ 执行完成" if payload.success else "❌ 执行失败"
+        body = payload.result or f"{action.title}（{action.choice_label or action.choice}）"
+        send_reminders(f"{prefix}{icon} · {action.title}", body[:180], payload.execution_url or action.reference_url)
+
+    return _action_to_out(db, action)
+
+
+@router.post("/actions/{action_id}/requeue", response_model=ActionOut)
+def requeue_action(action_id: str, payload: ActionRequeueIn | None = None, db: Session = Depends(get_db)):
+    """将已审批但未执行或失败的动作重新放回本机派发队列。"""
+    action = db.scalar(select(ApprovalAction).where(ApprovalAction.action_id == action_id))
+    if action is None:
+        raise HTTPException(status_code=404, detail="Action not found")
+    if action.status != "resolved":
+        raise HTTPException(status_code=409, detail="Only resolved actions can be requeued")
+    action.dispatch_status = "queued"
+    action.dispatched_at = None
+    action.completed_at = None
+    action.execution_result = (payload.note if payload and payload.note else "已手动重新加入本机执行队列")
+    db.commit()
+    db.refresh(action)
+    return _action_to_out(db, action)
 
 
 # --- Metrics & Feedback ---
