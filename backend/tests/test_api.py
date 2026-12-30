@@ -437,4 +437,41 @@ def test_task_run_feedback_promote_and_post_tracking_flow():
     assert health["scheduler"]["metric_interval_minutes"] >= 1
 
 
+def test_channel_dispatch_blitz_trigger_and_bilibili_support():
+    from app.services.post_collector import supports_auto_collect
+
+    client = _make_client()
+    p = client.post(
+        "/api/v1/projects",
+        json={"slug": "bbtalk-blitz", "name": "BBTalk", "repo": "cone387/BBTalk", "homepage_url": "https://bbtalk.space"},
+    )
+    assert p.status_code == 201
+
+    # 1. One-click channel dispatch queues channel_publish for local runner
+    disp = client.post(
+        "/api/v1/projects/bbtalk-blitz/channels/juejin/dispatch",
+        json={"focus": "突出防偷窥锁屏与全端架构"},
+    )
+    assert disp.status_code == 201
+    d = disp.json()
+    assert d["kind"] == "manual_run"
+    assert d["choice"] == "channel_publish"
+    assert d["target_code"] == "juejin"
+    assert d["dispatch_status"] == "queued"
+    assert "防偷窥" in d["detail"]
+
+    # 2. Blitz manual trigger queues multi-channel launch sprint
+    blitz = client.post(
+        "/api/v1/projects/bbtalk-blitz/trigger",
+        json={"mode": "blitz", "focus": "优先发小红书、掘金、Reddit"},
+    )
+    assert blitz.status_code == 201
+    assert blitz.json()["choice"] == "blitz"
+    assert blitz.json()["dispatch_status"] == "queued"
+
+    # 3. Bilibili BV URLs are recognized as auto-collectible
+    assert supports_auto_collect("https://www.bilibili.com/video/BV1pg26zDEAz/") is True
+
+
+
 

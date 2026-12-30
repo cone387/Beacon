@@ -37,7 +37,7 @@ type FilterMode = 'active' | 'archived' | 'other' | 'all'
 const TRACK_BADGE: Record<PostTrackingStatus, { label: string; cls: string }> = {
   active: { label: '追踪中', cls: 'bg-emerald-50 text-emerald-700' },
   paused: { label: '已暂停', cls: 'bg-amber-50 text-amber-700' },
-  archived: { label: '已结案归档', cls: 'bg-slate-100 text-slate-600' },
+  archived: { label: '已结束追踪', cls: 'bg-slate-100 text-slate-600' },
   deleted: { label: '帖子异常/已删', cls: 'bg-rose-50 text-rose-700' },
 }
 
@@ -127,9 +127,9 @@ export function PostsTrackingPanel({
     try {
       const res = await api.collectAllPosts(slug)
       await onReload()
-      onToast(`回采完成：更新 ${res.collected} 篇，跳过需登录平台 ${res.skipped} 篇`)
+      onToast(`刷新完成：更新 ${res.collected} 篇，跳过需手动查看平台 ${res.skipped} 篇`)
     } catch (err) {
-      onToast(`回采失败: ${(err as Error).message}`)
+      onToast(`刷新失败: ${(err as Error).message}`)
     } finally {
       setBusy(false)
     }
@@ -146,7 +146,7 @@ export function PostsTrackingPanel({
         onToast(`已更新「${updated.title || updated.channel_label}」最新互动数据`)
       }
     } catch (err) {
-      onToast(`回采失败: ${(err as Error).message}`)
+      onToast(`刷新失败: ${(err as Error).message}`)
     } finally {
       setBusy(false)
     }
@@ -175,9 +175,9 @@ export function PostsTrackingPanel({
         update_channel: true,
       })
       await onReload()
-      onToast('已登记发帖并开启 7 天自动追踪窗口')
+      onToast('已添加帖子并开启 7 天数据追踪')
     } catch (err) {
-      onToast(`登记失败: ${(err as Error).message}`)
+      onToast(`添加失败: ${(err as Error).message}`)
     } finally {
       setBusy(false)
     }
@@ -222,11 +222,11 @@ export function PostsTrackingPanel({
       await onReload()
       onToast(
         commentsList.length > 0 && snapForm.syncToFeedback
-          ? `已记录快照，并同步 ${commentsList.length} 条新评论到反馈池`
-          : '已记录帖子数据快照',
+          ? `已更新数据，并同步 ${commentsList.length} 条新评论到用户反馈`
+          : '已更新帖子数据',
       )
     } catch (err) {
-      onToast(`补录失败: ${(err as Error).message}`)
+      onToast(`更新失败: ${(err as Error).message}`)
     } finally {
       setBusy(false)
     }
@@ -242,7 +242,7 @@ export function PostsTrackingPanel({
       const snaps = await api.listPostSnapshots(slug, postId)
       setHistoryMap((prev) => ({ ...prev, [postId]: snaps }))
     } catch (err) {
-      onToast(`加载快照历史失败: ${(err as Error).message}`)
+      onToast(`加载历史记录失败: ${(err as Error).message}`)
     }
   }
 
@@ -308,7 +308,7 @@ export function PostsTrackingPanel({
           {(
             [
               ['active', `追踪中 (${activePosts.length})`],
-              ['archived', `已归档 (${archivedPosts.length})`],
+              ['archived', `已结束 (${archivedPosts.length})`],
               ['other', `暂停/异常 (${otherPosts.length})`],
               ['all', `全部 (${posts.length})`],
             ] as [FilterMode, string][]
@@ -335,7 +335,7 @@ export function PostsTrackingPanel({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
-            回采全部活跃帖
+            刷新全部数据
           </button>
           <button
             type="button"
@@ -343,7 +343,7 @@ export function PostsTrackingPanel({
             className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
           >
             <Plus className="h-3.5 w-3.5" />
-            登记发帖追踪
+            补录外部帖子
           </button>
         </div>
       </div>
@@ -352,7 +352,7 @@ export function PostsTrackingPanel({
       {visiblePosts.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-10 text-center text-sm text-slate-400">
           {posts.length === 0
-            ? '暂无发布追踪记录。发自媒体或社区帖后点右上角「登记发帖追踪」（或在渠道冷却中登记发帖），系统将按 7 天黄金窗口自动跟踪数据并结案归档。'
+            ? '暂无追踪中的帖子。Agent 自动发布后会自动同步到这里并跟踪 7 天数据；若你在外部手动发了帖，也可点右上角「补录外部帖子」。'
             : '当前筛选条件下暂无帖子。'}
         </div>
       ) : (
@@ -371,11 +371,11 @@ export function PostsTrackingPanel({
                       <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${badge.cls}`}>
                         {badge.label}
                         {p.tracking_status === 'active' && p.remaining_track_days > 0
-                          ? ` · 剩 ${p.remaining_track_days} 天归档`
+                          ? ` · 剩 ${p.remaining_track_days} 天结束`
                           : ''}
                       </span>
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500">
-                        {p.supports_auto_collect ? '公开 API 自动回采' : '需登录后台 / 手动补录'}
+                        {p.supports_auto_collect ? '自动抓取数据' : '需手动更新'}
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -395,7 +395,7 @@ export function PostsTrackingPanel({
                         发布于 {new Date(p.published_at).toLocaleString()}（已发布 {p.age_hours}h）
                       </span>
                       {p.last_checked_at && (
-                        <span>最近回采：{new Date(p.last_checked_at).toLocaleString()}</span>
+                        <span>最近更新：{new Date(p.last_checked_at).toLocaleString()}</span>
                       )}
                       {p.utm_url && (
                         <button
@@ -443,7 +443,7 @@ export function PostsTrackingPanel({
                       onClick={() => handleCollectOne(p)}
                       className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
                     >
-                      <RefreshCw className="h-3 w-3" /> 立即回采
+                      <RefreshCw className="h-3 w-3" /> 刷新数据
                     </button>
                   )}
                   <button
@@ -452,14 +452,14 @@ export function PostsTrackingPanel({
                     onClick={() => openSnapshotModal(p)}
                     className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
                   >
-                    <BarChart3 className="h-3 w-3" /> 补录数据 / 导入评论
+                    <BarChart3 className="h-3 w-3" /> 手动更新 / 录入评论
                   </button>
                   <button
                     type="button"
                     onClick={() => handleToggleHistory(p.id)}
                     className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-slate-600 hover:bg-slate-50"
                   >
-                    <History className="h-3 w-3" /> 快照历史 ({p.snapshots_count})
+                    <History className="h-3 w-3" /> 历史记录 ({p.snapshots_count})
                   </button>
 
                   <div className="ml-auto flex items-center gap-1.5">
@@ -479,7 +479,7 @@ export function PostsTrackingPanel({
                           onClick={() => handleStatusChange(p, 'archived')}
                           className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50"
                         >
-                          <Archive className="h-3 w-3" /> 结案归档
+                          <Archive className="h-3 w-3" /> 结束追踪
                         </button>
                       </>
                     ) : (
@@ -508,7 +508,7 @@ export function PostsTrackingPanel({
                 {expandedHistoryId === p.id && (
                   <div className="mt-3 rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs">
                     {history.length === 0 ? (
-                      <div className="text-slate-400">暂无历史快照，点击「立即回采」或「补录数据」写入首条快照。</div>
+                      <div className="text-slate-400">暂无历史记录，点击「刷新数据」或「手动更新」即可记录首条数据。</div>
                     ) : (
                       <div className="space-y-2">
                         {history.map((s) => {
@@ -552,11 +552,14 @@ export function PostsTrackingPanel({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
           <form onSubmit={handleCreatePost} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">登记发帖追踪</h2>
+              <h2 className="text-base font-semibold">补录外部帖子</h2>
               <button type="button" onClick={() => setShowNewPost(false)} className="text-slate-400 hover:text-slate-700">
                 <X className="h-4 w-4" />
               </button>
             </div>
+            <p className="text-[11px] text-slate-500">
+              由 Agent 自动发布的帖子会自动回填到这里，无需手填；这里仅用于补录你自己手动发的帖子。
+            </p>
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={newPost.channel_key}
@@ -616,7 +619,7 @@ export function PostsTrackingPanel({
                 onChange={(e) => setNewPost({ ...newPost, update_channel: e.target.checked })}
                 className="rounded border-slate-300"
               />
-              同步更新渠道冷却锁并在趋势图打上事件锚点
+              同步更新该平台防刷屏间隔并在趋势图打上标记
             </label>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowNewPost(false)} className="rounded-lg border px-4 py-2 text-sm">
@@ -627,7 +630,7 @@ export function PostsTrackingPanel({
                 disabled={busy}
                 className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
               >
-                登记并开始追踪
+                保存并追踪
               </button>
             </div>
           </form>
@@ -639,7 +642,7 @@ export function PostsTrackingPanel({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
           <form onSubmit={handleAddSnapshot} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">补录数据 · {snapTarget.channel_label}</h2>
+              <h2 className="text-base font-semibold">手动更新数据 · {snapTarget.channel_label}</h2>
               <button type="button" onClick={() => setSnapTarget(null)} className="text-slate-400 hover:text-slate-700">
                 <X className="h-4 w-4" />
               </button>
@@ -691,7 +694,7 @@ export function PostsTrackingPanel({
                 checked={snapForm.syncToFeedback}
                 onChange={(e) => setSnapForm({ ...snapForm, syncToFeedback: e.target.checked })}
               />
-              自动将上方评论同步写入项目反馈池
+              自动将上方评论同步加入「用户反馈」
             </label>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setSnapTarget(null)} className="rounded-lg border px-4 py-2 text-sm">
@@ -702,7 +705,7 @@ export function PostsTrackingPanel({
                 disabled={busy}
                 className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
               >
-                保存快照
+                保存数据
               </button>
             </div>
           </form>

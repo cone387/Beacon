@@ -90,7 +90,7 @@ export default function App() {
               </div>
               <div>
                 <div className="text-sm font-semibold tracking-tight">Beacon</div>
-                <div className="hidden text-[11px] text-slate-500 sm:block">多项目自主推广与工程增长控制面</div>
+                <div className="hidden text-[11px] text-slate-500 sm:block">多项目推广与迭代工作台</div>
               </div>
             </Link>
 

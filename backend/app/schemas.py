@@ -138,6 +138,10 @@ class ChannelUpdate(BaseModel):
     notes: str | None = None
 
 
+class ChannelDispatchIn(BaseModel):
+    focus: str = ""
+
+
 class ChannelPublishIn(BaseModel):
     post_url: str = Field(..., min_length=5, max_length=500)
     title: str = ""
@@ -414,6 +418,6 @@ class NotificationTestIn(BaseModel):
 
 
 class ManualTriggerIn(BaseModel):
-    mode: str = Field(..., pattern=r"^(pulse|build|review|optimize_loop)$")
+    mode: str = Field(..., pattern=r"^(blitz|pulse|build|review|optimize_loop)$")
     focus: str = ""
     title: str = ""

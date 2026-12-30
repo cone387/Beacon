@@ -21,6 +21,7 @@ V2EX_RE = re.compile(r"v2ex\.com/t/(\d+)", re.IGNORECASE)
 REDDIT_RE = re.compile(r"reddit\.com/r/[^/]+/comments/([a-z0-9]+)", re.IGNORECASE)
 JUEJIN_RE = re.compile(r"juejin\.cn/post/(\d+)", re.IGNORECASE)
 HN_RE = re.compile(r"news\.ycombinator\.com/item\?id=(\d+)", re.IGNORECASE)
+BILIBILI_RE = re.compile(r"bilibili\.com/video/(BV[0-9A-Za-z]+)", re.IGNORECASE)
 
 USER_AGENT = "Beacon-GrowthControlPlane/0.3 (+https://beacon.cone387.top)"
 
@@ -58,6 +59,8 @@ def supports_auto_collect(post_url: str) -> bool:
     if JUEJIN_RE.search(url):
         return True
     if HN_RE.search(url):
+        return True
+    if BILIBILI_RE.search(url):
         return True
     if "linux.do/t/" in url.lower():
         return True
@@ -255,6 +258,40 @@ def _collect_hn(item_id: str) -> dict[str, Any]:
         }
 
 
+def _collect_bilibili(bvid: str) -> dict[str, Any]:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Referer": f"https://www.bilibili.com/video/{bvid}/",
+    }
+    with httpx.Client(timeout=12.0, headers=headers) as client:
+        r = client.get(f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}")
+        r.raise_for_status()
+        body = r.json() or {}
+        code = body.get("code")
+        if code in (-404, 62002, 62004):
+            return {"supported": True, "is_alive": False, "error": "B 站稿件不可见或已删除"}
+        if code != 0:
+            return {"supported": True, "is_alive": True, "error": f"B 站接口返回异常 (code={code})"}
+        data = body.get("data") or {}
+        stat = data.get("stat") or {}
+        return {
+            "supported": True,
+            "is_alive": True,
+            "title": str(data.get("title") or ""),
+            "views": int(stat.get("view") or 0),
+            "likes": int(stat.get("like") or 0),
+            "bookmarks": int(stat.get("favorite") or 0),
+            "comments": int(stat.get("reply") or 0),
+            "shares": int(stat.get("share") or 0),
+            "extra_data": {
+                "platform": "bilibili",
+                "bvid": bvid,
+                "coin": int(stat.get("coin") or 0),
+                "danmaku": int(stat.get("danmaku") or 0),
+            },
+        }
+
+
 def collect_post_metrics_from_web(post_url: str) -> dict[str, Any]:
     """按平台公开 API 采集单条帖子的互动与存活数据（绝不绕过反爬/验证码）。"""
     url = (post_url or "").strip()
@@ -271,14 +308,16 @@ def collect_post_metrics_from_web(post_url: str) -> dict[str, Any]:
             return _collect_juejin(m.group(1))
         if m := HN_RE.search(url):
             return _collect_hn(m.group(1))
+        if m := BILIBILI_RE.search(url):
+            return _collect_bilibili(m.group(1))
         return {
             "supported": False,
             "is_alive": True,
-            "error": "该平台暂不支持免登录公开 API 直采（如小红书/知乎/即刻/公众号），请由本机持久化 Chrome 巡检或手动补录快照",
+            "error": "该平台暂不支持免登录自动抓取（如小红书/知乎/即刻/公众号），可在后台查看后点「手动更新数据」",
         }
     except Exception as exc:
         logger.warning("collect post metrics failed for %s: %s", url, exc)
-        return {"supported": True, "is_alive": True, "error": f"回采请求失败：{str(exc)[:180]}"}
+        return {"supported": True, "is_alive": True, "error": f"数据刷新失败：{str(exc)[:180]}"}
 
 
 def record_post_snapshot_in_db(

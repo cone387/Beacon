@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api/client'
 import type { ApprovalAction, ProjectSummary } from '../types'
+import { formatAutonomy, formatPhase } from '../utils/labels'
 
 interface Props {
   onToast: (msg: string) => void
@@ -52,7 +53,7 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
       setNewProj({ slug: '', name: '', repo: '', local_path: '', homepage_url: '' })
       setShowMoreFields(false)
       onGlobalChange()
-      onToast(`已纳管项目 ${created.name}`)
+      onToast(`已添加项目 ${created.name}`)
       navigate(`/projects/${created.slug}`)
     } catch (err) {
       onToast(`创建失败: ${(err as Error).message}`)
@@ -83,7 +84,7 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
       await api.resolveAction(a.action_id, { choice, choice_label: label, resolved_via: 'web_ui' })
       await load()
       onGlobalChange()
-      onToast(`已放行：${label}`)
+      onToast(`已确认：${label}`)
     } catch (err) {
       onToast(`操作失败: ${(err as Error).message}`)
     } finally {
@@ -110,7 +111,7 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900">项目列表</h1>
-          <p className="mt-0.5 text-xs text-slate-500">点击任意项目进入专属增长与发布看板</p>
+          <p className="mt-0.5 text-xs text-slate-500">点击进入项目查看推广进度、数据效果与迭代任务</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
@@ -128,7 +129,7 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
             className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700"
           >
             <Plus className="h-4 w-4" />
-            纳管新项目
+            添加项目
           </button>
         </div>
       </div>
@@ -137,7 +138,7 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>纳管项目</span>
+            <span>管理中项目</span>
             <FolderGit2 className="h-3.5 w-3.5 text-indigo-600" />
           </div>
           <div className="mt-1 text-2xl font-bold">{projects.length}</div>
@@ -151,14 +152,14 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>全局待审批</span>
+            <span>待你确认</span>
             <Bell className="h-3.5 w-3.5 text-amber-600" />
           </div>
           <div className="mt-1 text-2xl font-bold">{pendingActions.length}</div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>可发射渠道合计</span>
+            <span>可发布渠道</span>
             <Zap className="h-3.5 w-3.5 text-emerald-600" />
           </div>
           <div className="mt-1 text-2xl font-bold">{totalReadyChannels}</div>
@@ -170,7 +171,7 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
         <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
           <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-amber-900">
             <Bell className="h-4 w-4 text-amber-600" />
-            待你放行 ({pendingActions.length}) · 与手机飞书卡片实时同步
+            待你确认 ({pendingActions.length}) · 与手机飞书卡片实时同步
           </div>
           <div className="space-y-2">
             {pendingActions.map((a) => (
@@ -225,7 +226,7 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
       {filtered.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
           <p className="text-sm text-slate-500">
-            {projects.length === 0 ? '尚未纳管任何项目，点击右上角「纳管新项目」创建。' : '没有匹配的项目。'}
+            {projects.length === 0 ? '尚未添加任何项目，点击右上角「添加项目」创建。' : '没有匹配的项目。'}
           </p>
         </div>
       ) : (
@@ -245,7 +246,7 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
                       </h2>
                       {p.pending_actions_count > 0 && (
                         <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                          {p.pending_actions_count} 待审
+                          {p.pending_actions_count} 待确认
                         </span>
                       )}
                     </div>
@@ -264,9 +265,9 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
 
                 <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px]">
                   <span className="rounded-full bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">
-                    {p.autonomy_mode}
+                    {formatAutonomy(p.autonomy_mode)}
                   </span>
-                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-600">{p.phase}</span>
+                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-600">{formatPhase(p.phase)}</span>
                 </div>
 
                 {p.homepage_url && (
@@ -316,7 +317,7 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
       {showNewModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
           <form onSubmit={handleCreate} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
-            <h2 className="text-base font-semibold">纳管新项目</h2>
+            <h2 className="text-base font-semibold">添加新项目</h2>
             <input
               required
               placeholder="Slug（如 quarry，仅小写字母数字）"

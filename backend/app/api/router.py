@@ -30,6 +30,7 @@ from ..schemas import (
     ActionRequeueIn,
     ActionResolveIn,
     ChannelCreate,
+    ChannelDispatchIn,
     ChannelOut,
     ChannelPublishIn,
     ChannelUpdate,
@@ -406,7 +407,7 @@ def delete_task(slug: str, task_id: int, db: Session = Depends(get_db)):
 
 @router.post("/projects/{slug}/tasks/{task_id}/run", response_model=ActionOut, status_code=201)
 def run_task_now(slug: str, task_id: int, payload: TaskRunIn | None = None, db: Session = Depends(get_db)):
-    """对单条泳道任务一键放行并直接派发给本机 Runner 执行，无需绕道飞书卡片审批。"""
+    """对单条任务一键派发给本机 Runner 执行，无需绕道飞书卡片确认。"""
     proj = _get_project_or_404(db, slug)
     task = db.scalar(select(TaskItem).where(TaskItem.project_id == proj.id, TaskItem.id == task_id))
     if task is None:
@@ -422,9 +423,10 @@ def run_task_now(slug: str, task_id: int, payload: TaskRunIn | None = None, db: 
         action_id = f"{action_id}-{now.microsecond}"
 
     extra_focus = (payload.focus.strip() if payload and payload.focus else "")
+    lane_cn = "产品与代码优化" if task.lane == "engineering" else "推广与发布计划"
     detail_lines = [
         f"定向任务：{task.code} · {task.title}",
-        f"泳道：{task.lane} (Tier {task.tier} / P{task.priority})",
+        f"分类：{lane_cn} (Tier {task.tier} / P{task.priority})",
     ]
     if task.rationale:
         detail_lines.append(f"背景：{task.rationale}")
@@ -437,7 +439,7 @@ def run_task_now(slug: str, task_id: int, payload: TaskRunIn | None = None, db: 
         kind="manual_run",
         target_code=task.code,
         title=f"定向执行 {task.code} · {task.title}"[:240],
-        summary=task.rationale or f"立即执行泳道任务 {task.code}：{task.title}",
+        summary=task.rationale or f"立即执行任务 {task.code}：{task.title}",
         detail="\n".join(detail_lines),
         reference_url=task.pr_url or proj.homepage_url or (f"https://github.com/{proj.repo}" if proj.repo else ""),
         buttons=[],
@@ -447,7 +449,7 @@ def run_task_now(slug: str, task_id: int, payload: TaskRunIn | None = None, db: 
         resolved_via="web_ui",
         resolved_at=now,
         dispatch_status="queued",
-        execution_result=f"已从泳道一键派发任务 {task.code}，等待本机 Runner 认领执行（1 分钟内）",
+        execution_result=f"已派发任务 {task.code}，等待本机 Runner 认领执行（1 分钟内）",
     )
     db.add(action)
     db.commit()
@@ -488,6 +490,58 @@ def update_channel(slug: str, channel_key: str, payload: ChannelUpdate, db: Sess
     db.commit()
     db.refresh(ch)
     return _channel_to_out(ch)
+
+
+@router.post("/projects/{slug}/channels/{channel_key}/dispatch", response_model=ActionOut, status_code=201)
+def dispatch_channel_publish(
+    slug: str,
+    channel_key: str,
+    payload: ChannelDispatchIn | None = None,
+    db: Session = Depends(get_db),
+):
+    """一键派发本机 Agent 自动前往指定渠道发布，发完后由 Agent 自动回填帖子链接并开启效果追踪。"""
+    proj = _get_project_or_404(db, slug)
+    ch = db.scalar(select(ChannelState).where(ChannelState.project_id == proj.id, ChannelState.channel_key == channel_key))
+    if ch is None:
+        raise HTTPException(status_code=404, detail="Channel not found")
+
+    now = datetime.now(timezone.utc)
+    action_id = f"{slug}-ch-{ch.channel_key}-{int(now.timestamp())}"
+    if db.scalar(select(ApprovalAction).where(ApprovalAction.action_id == action_id)):
+        action_id = f"{action_id}-{now.microsecond}"
+
+    extra_focus = payload.focus.strip() if payload and payload.focus else ""
+    detail_lines = [
+        f"目标渠道：{ch.label} ({ch.channel_key})",
+        f"渠道入口：{ch.url or '按项目推广手册查找'}",
+        f"发布方式：{ch.mode}",
+        "完成后请自动调用 Beacon /channels/{channel_key}/publish 回填帖子链接，用户无需手动填写。",
+    ]
+    if extra_focus:
+        detail_lines.append(f"补充要求：{extra_focus}")
+
+    action = ApprovalAction(
+        action_id=action_id,
+        project_id=proj.id,
+        kind="manual_run",
+        target_code=ch.channel_key,
+        title=f"自动发布 · {ch.label}"[:240],
+        summary=f"由 Agent 自动撰写/适配文案并发布至「{ch.label}」，发布成功后自动回填链接并开启 7 天数据追踪。",
+        detail="\n".join(detail_lines),
+        reference_url=ch.url or proj.homepage_url or "",
+        buttons=[],
+        status="resolved",
+        choice="channel_publish",
+        choice_label=f"自动发布至 {ch.label}",
+        resolved_via="web_ui",
+        resolved_at=now,
+        dispatch_status="queued",
+        execution_result=f"已派发「{ch.label}」自动发布任务，等待本机 Runner 认领执行（1 分钟内）",
+    )
+    db.add(action)
+    db.commit()
+    db.refresh(action)
+    return _action_to_out(db, action)
 
 
 @router.post("/projects/{slug}/channels/{channel_key}/publish", response_model=ChannelOut)
@@ -707,10 +761,11 @@ def complete_action(action_id: str, payload: ActionCompleteIn, db: Session = Dep
 
 # --- Manual Trigger ---
 MANUAL_TRIGGER_META: dict[str, tuple[str, str]] = {
-    "pulse": ("手动触发 · 每日脉冲与自主推广", "采集 GitHub/官网指标、分诊反馈并推进 1 个高 ROI 推广渠道"),
-    "build": ("手动触发 · 工程优化提 PR", "从工程队列认领最高优先级授权任务，在独立分支实施验证并提 PR"),
-    "review": ("手动触发 · 战略复盘与队列重排", "复盘指标与反馈归因，重排工程与推广优先级并输出报告"),
-    "optimize_loop": ("手动触发 · 一键项目优化 Loop", "端到端盘点项目痛点、选定最高 ROI 优化点、隔离分支实现验收并提 PR"),
+    "blitz": ("集中铺量冲刺 · 多渠道批量发布", "一次性推进当前所有可发布的高价值推广渠道，遇登录卡点汇总通知并自动顺延"),
+    "pulse": ("推广巡检与日常发帖", "采集 GitHub/官网指标、整理用户反馈并推进下一批可用推广渠道"),
+    "build": ("代码优化提 PR", "从产品与代码优化列表认领高优先级任务，独立分支实现验收并提 PR"),
+    "review": ("数据复盘与排期调整", "复盘近期流量、Star 与反馈归因，重排后续优化与推广优先级"),
+    "optimize_loop": ("一键产品优化", "盘点项目痛点、选定最高 ROI 改进项、独立分支实现验收并提 PR"),
 }
 
 
@@ -899,7 +954,7 @@ def promote_feedback_to_task(
     payload: FeedbackPromoteIn,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """一键将用户反馈转为工程/推广泳道任务，标记反馈为 triaged，可选立即派发给本机 Runner。"""
+    """一键将用户反馈转为待办任务，标记反馈为已转任务，可选立即派发给本机 Runner。"""
     proj = _get_project_or_404(db, slug)
     fb = db.scalar(select(FeedbackEntry).where(FeedbackEntry.project_id == proj.id, FeedbackEntry.id == feedback_id))
     if fb is None:

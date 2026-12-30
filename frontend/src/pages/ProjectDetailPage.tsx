@@ -36,6 +36,14 @@ import {
 import { api } from '../api/client'
 import { MetricChart } from '../components/MetricChart'
 import { PostsTrackingPanel, buildClientUtmUrl } from '../components/PostsTrackingPanel'
+import {
+  formatAutonomy,
+  formatChannelMode,
+  formatChannelStatus,
+  formatFeedbackCategory,
+  formatPhase,
+  formatTaskStatus,
+} from '../utils/labels'
 import type {
   ApprovalAction,
   ChannelItem,
@@ -124,12 +132,20 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
 
   const [editTask, setEditTask] = useState<TaskItem | null>(null)
 
-  // Channel publish modal
+  // Channel publish / create modals
   const [publishTarget, setPublishTarget] = useState<ChannelItem | null>(null)
   const [publishTitle, setPublishTitle] = useState('')
   const [publishUrl, setPublishUrl] = useState('')
   const [publishNote, setPublishNote] = useState('')
   const [publishTrackDays, setPublishTrackDays] = useState(7)
+  const [showNewChannel, setShowNewChannel] = useState(false)
+  const [newChannel, setNewChannel] = useState({
+    channel_key: '',
+    label: '',
+    url: '',
+    mode: 'autonomous_browser_with_handoff',
+    cooldown_days: 14,
+  })
 
   // Feedback pool state
   const [fbFilter, setFbFilter] = useState<FeedbackFilter>('open')
@@ -177,7 +193,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
 
   // Manual trigger modal
   const [showRunModal, setShowRunModal] = useState(false)
-  const [runMode, setRunMode] = useState<ManualTriggerMode>('optimize_loop')
+  const [runMode, setRunMode] = useState<ManualTriggerMode>('blitz')
   const [runFocus, setRunFocus] = useState('')
 
   const load = useCallback(async () => {
@@ -325,11 +341,11 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
       await api.createAction(slug, {
         kind: task.lane === 'engineering' ? 'approve_proposal' : 'approve_growth',
         target_code: task.code,
-        title: `放行任务 ${task.code} · ${task.title}`,
-        summary: task.rationale || `请审批是否推进 ${task.code}：${task.title}`,
+        title: `确认推进 ${task.code} · ${task.title}`,
+        summary: task.rationale || `请确认是否推进 ${task.code}：${task.title}`,
         reference_url: task.pr_url || project?.homepage_url || '',
         buttons: [
-          { label: '✅ 同意放行', choice: 'approve', type: 'primary' },
+          { label: '✅ 同意执行', choice: 'approve', type: 'primary' },
           { label: '⏸ 暂缓', choice: 'defer', type: 'danger' },
         ],
         send_feishu_card: true,
@@ -337,7 +353,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
       })
       await load()
       onGlobalChange()
-      onToast(`已发送 ${task.code} 飞书交互审批卡片`)
+      onToast(`已发送 ${task.code} 飞书确认卡片`)
     } catch (err) {
       onToast(`发送卡片失败: ${(err as Error).message}`)
     } finally {
@@ -351,7 +367,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
       await api.resolveAction(action.action_id, { choice, choice_label: choiceLabel, resolved_via: 'web_ui' })
       await load()
       onGlobalChange()
-      onToast(`已处理审批：${choiceLabel}`)
+      onToast(`已确认：${choiceLabel}`)
     } catch (err) {
       onToast(`操作失败: ${(err as Error).message}`)
     } finally {
@@ -362,11 +378,62 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
   const handleRequeueAction = async (action: ApprovalAction) => {
     setBusy(true)
     try {
-      await api.requeueAction(action.action_id, { note: '从 Web 看板重新派发给本机 Runner' })
+      await api.requeueAction(action.action_id, { note: '从工作台重试派发给本机 Agent' })
       await load()
-      onToast(`已将 ${action.action_id} 重新加入本机执行队列`)
+      onToast(`已重新派发 ${action.action_id}`)
     } catch (err) {
-      onToast(`重新派发失败: ${(err as Error).message}`)
+      onToast(`重试失败: ${(err as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDispatchChannel = async (ch: ChannelItem) => {
+    setBusy(true)
+    try {
+      await api.dispatchChannel(slug, ch.channel_key)
+      await load()
+      onGlobalChange()
+      onToast(`已派发 Agent 发布「${ch.label}」，完成后将自动回填链接并开启追踪`)
+    } catch (err) {
+      onToast(`派发失败: ${(err as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleSetChannelStatus = async (ch: ChannelItem, status: string, notes: string) => {
+    setBusy(true)
+    try {
+      await api.updateChannel(slug, ch.channel_key, { status, notes })
+      await load()
+      onGlobalChange()
+      onToast(`已更新「${ch.label}」状态`)
+    } catch (err) {
+      onToast(`更新失败: ${(err as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleCreateChannel = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      await api.createChannel(slug, {
+        channel_key: newChannel.channel_key.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_'),
+        label: newChannel.label.trim(),
+        url: newChannel.url.trim(),
+        mode: newChannel.mode,
+        cooldown_days: Number(newChannel.cooldown_days) || 14,
+      })
+      setShowNewChannel(false)
+      setNewChannel({ channel_key: '', label: '', url: '', mode: 'autonomous_browser_with_handoff', cooldown_days: 14 })
+      await load()
+      onGlobalChange()
+      onToast('已新增推广渠道')
+    } catch (err) {
+      onToast(`新增渠道失败: ${(err as Error).message}`)
     } finally {
       setBusy(false)
     }
@@ -393,9 +460,9 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
       setPublishTrackDays(7)
       await load()
       onGlobalChange()
-      onToast(`已登记发帖：锁定 ${publishTarget.cooldown_days} 天冷却并自动开启 ${publishTrackDays} 天内容追踪`)
+      onToast(`已补录发帖：开启 ${publishTarget.cooldown_days} 天防刷屏间隔与 ${publishTrackDays} 天效果追踪`)
     } catch (err) {
-      onToast(`登记失败: ${(err as Error).message}`)
+      onToast(`补录失败: ${(err as Error).message}`)
     } finally {
       setBusy(false)
     }
@@ -405,7 +472,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
     setBusy(true)
     try {
       await api.updateProject(slug, { facts_md: factsDraft })
-      onToast('唯一事实源已保存')
+      onToast('产品资料库已保存')
     } catch (err) {
       onToast(`保存失败: ${(err as Error).message}`)
     } finally {
@@ -593,7 +660,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
       onToast(
         res.action
           ? `已转为任务 ${res.task.code} 并立即派发本机 Agent 执行`
-          : `已转为任务 ${res.task.code} 并移入${res.task.lane === 'engineering' ? '工程' : '推广'}泳道`,
+          : `已转为任务 ${res.task.code} 并加入「${res.task.lane === 'engineering' ? '产品与代码优化' : '推广与发布计划'}」`,
       )
     } catch (err) {
       onToast(`转化失败: ${(err as Error).message}`)
@@ -643,13 +710,13 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               STATUS_STYLE[t.status] || 'bg-slate-100 text-slate-600'
             }`}
           >
-            {t.status}
+            {formatTaskStatus(t.status)}
           </span>
         </div>
         {t.rationale && <p className="mt-1.5 whitespace-pre-line text-xs text-slate-500">{t.rationale}</p>}
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
           <span className="text-slate-400">
-            Tier {t.tier} · P{t.priority}
+            {t.tier === 1 ? '自动执行' : '需先确认'} · P{t.priority}
           </span>
           {staleDays >= 14 && (
             <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700">滞留 {staleDays} 天</span>
@@ -667,7 +734,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                   disabled={busy}
                   onClick={() => handleRunTaskNow(t)}
                   className="inline-flex items-center gap-0.5 rounded-md bg-indigo-600 px-2 py-0.5 font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-                  title="跳过审批直接派发给本机 Agent 执行"
+                  title="直接派发给本机 Agent 执行"
                 >
                   <Play className="h-3 w-3" /> 执行
                 </button>
@@ -676,9 +743,9 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                   disabled={busy}
                   onClick={() => handleSendApprovalCard(t)}
                   className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700 hover:bg-indigo-100"
-                  title="推送交互审批卡片到飞书"
+                  title="推送确认卡片到飞书"
                 >
-                  飞书审
+                  发飞书确认
                 </button>
                 <button
                   type="button"
@@ -703,10 +770,10 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => handleQuickTaskStatus(t, 'pending', `已将 ${t.code} 恢复至活跃泳道`)}
+                onClick={() => handleQuickTaskStatus(t, 'pending', `已将 ${t.code} 移回进行中`)}
                 className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-slate-700 hover:bg-slate-100"
               >
-                <RotateCcw className="h-3 w-3" /> 恢复活跃
+                <RotateCcw className="h-3 w-3" /> 移回进行中
               </button>
             )}
             <button
@@ -748,9 +815,11 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
             </Link>
             <h1 className="text-lg font-bold tracking-tight">{project.name}</h1>
             <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700">
-              {project.autonomy_mode}
+              {formatAutonomy(project.autonomy_mode)}
             </span>
-            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs text-slate-600">{project.phase}</span>
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs text-slate-600">
+              {formatPhase(project.phase)}
+            </span>
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-slate-500">
             <a
@@ -805,7 +874,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
             className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
           >
             <Play className="h-3.5 w-3.5" />
-            立即运行
+            运行 Agent
           </button>
           <button
             type="button"
@@ -829,7 +898,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>追踪中发帖</span>
+            <span>追踪中帖子</span>
             <BarChart3 className="h-3.5 w-3.5 text-sky-600" />
           </div>
           <div className="mt-1.5 text-2xl font-bold">
@@ -839,14 +908,14 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>待审批事项</span>
+            <span>待确认事项</span>
             <Bell className="h-3.5 w-3.5 text-amber-600" />
           </div>
           <div className="mt-1.5 text-2xl font-bold">{pendingActions.length}</div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>可发射渠道</span>
+            <span>可发布渠道</span>
             <Zap className="h-3.5 w-3.5 text-emerald-600" />
           </div>
           <div className="mt-1.5 text-2xl font-bold">
@@ -856,7 +925,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>官网健康</span>
+            <span>官网状态</span>
             <Activity className="h-3.5 w-3.5 text-indigo-600" />
           </div>
           <div className="mt-1.5 text-lg font-bold">
@@ -869,12 +938,12 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
       <div className="flex gap-1 overflow-x-auto border-b border-slate-200">
         {(
           [
-            ['board', '项目看板 & 趋势'],
-            ['posts', `内容追踪 (${activePostsCount})`],
-            ['approvals', `审批中心 (${pendingActions.length})`],
-            ['channels', `渠道冷却 (${channels.length})`],
-            ['feedback', `反馈池 (${openFeedbackCount} 待处理)`],
-            ['facts', '事实源 & 追踪配置'],
+            ['board', '概览与任务'],
+            ['channels', `推广渠道 (${channels.length})`],
+            ['posts', `发帖效果 (${activePostsCount})`],
+            ['approvals', `确认与执行 (${pendingActions.length})`],
+            ['feedback', `用户反馈 (${openFeedbackCount} 待处理)`],
+            ['facts', '产品资料与设置'],
           ] as [TabKey, string][]
         ).map(([k, label]) => (
           <button
@@ -890,12 +959,12 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         ))}
       </div>
 
-      {/* Tab 1: Dual Lane Board + Trend */}
+      {/* Tab 1: Overview + Task Columns */}
       {tab === 'board' && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-slate-200 bg-white p-4">
             <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700">增长趋势与多维指标</span>
+              <span className="text-xs font-semibold text-slate-700">增长趋势与核心数据</span>
               <button
                 type="button"
                 onClick={() => setShowBizMetricModal(true)}
@@ -909,14 +978,14 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
           <div className="grid gap-4 md:grid-cols-2">
             {[
               {
-                title: '工程优化泳道 (Build & PR)',
+                title: '产品与代码优化',
                 items: engTasks,
                 icon: GitPullRequest,
                 showArchived: showArchivedEng,
                 setShowArchived: setShowArchivedEng,
               },
               {
-                title: '自主推广泳道 (Growth)',
+                title: '推广与发布计划',
                 items: growthTasks,
                 icon: Send,
                 showArchived: showArchivedGrowth,
@@ -933,13 +1002,13 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                       {title}
                     </h2>
                     <span className="text-xs text-slate-400">
-                      活跃 {activeItems.length} · 归档 {archivedItems.length}
+                      进行中 {activeItems.length} · 已归档 {archivedItems.length}
                     </span>
                   </div>
                   <div className="space-y-2.5">
                     {activeItems.length === 0 ? (
                       <div className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400">
-                        当前无活跃待办任务
+                        当前无进行中任务
                       </div>
                     ) : (
                       activeItems.map((t) => renderTaskCard(t, false))
@@ -985,12 +1054,12 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         />
       )}
 
-      {/* Tab 3: Approvals */}
+      {/* Tab 3: Approvals & Execution Logs */}
       {tab === 'approvals' && (
         <div className="space-y-3">
           {actions.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-400">
-              暂无审批记录
+              暂无确认或执行记录
             </div>
           ) : (
             actions.map((a) => (
@@ -1002,7 +1071,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                         a.status === 'pending' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'
                       }`}
                     >
-                      {a.status === 'pending' ? '待放行' : '已处理'}
+                      {a.status === 'pending' ? '待确认' : '已处理'}
                     </span>
                     <h3 className="text-sm font-semibold">{a.title}</h3>
                   </div>
@@ -1014,7 +1083,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                     {(a.buttons.length > 0
                       ? a.buttons
                       : [
-                          { label: '同意放行', choice: 'approve', type: 'primary' as const },
+                          { label: '同意执行', choice: 'approve', type: 'primary' as const },
                           { label: '暂缓', choice: 'defer', type: 'danger' as const },
                         ]
                     ).map((b) => (
@@ -1057,7 +1126,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                           onClick={() => handleRequeueAction(a)}
                           className="ml-auto rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
                         >
-                          重新派发
+                          重试执行
                         </button>
                       )}
                     </div>
@@ -1084,62 +1153,119 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         </div>
       )}
 
-      {/* Tab 4: Channels & Cooldown */}
+      {/* Tab 4: Distribution Channels */}
       {tab === 'channels' && (
-        <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
-          <table className="w-full min-w-[640px] text-left text-xs">
-            <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-              <tr>
-                <th className="px-4 py-2.5 font-medium">渠道</th>
-                <th className="px-4 py-2.5 font-medium">冷却规则</th>
-                <th className="px-4 py-2.5 font-medium">当前状态</th>
-                <th className="px-4 py-2.5 font-medium">上次发布</th>
-                <th className="px-4 py-2.5 text-right font-medium">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {channels.map((c) => (
-                <tr key={c.id} className="hover:bg-slate-50/60">
-                  <td className="px-4 py-2.5">
-                    <div className="font-medium text-slate-800">{c.label}</div>
-                    <div className="text-[11px] text-slate-400">{c.mode}</div>
-                  </td>
-                  <td className="px-4 py-2.5 text-slate-600">{c.cooldown_days} 天</td>
-                  <td className="px-4 py-2.5">
-                    {c.is_eligible ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">
-                        <Zap className="h-3 w-3" />可发射
-                      </span>
-                    ) : c.cooldown_remaining_days > 0 ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-700">
-                        <Clock className="h-3 w-3" />冷却剩 {c.cooldown_remaining_days} 天
-                      </span>
-                    ) : (
-                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-600">{c.status}</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-2.5 text-slate-500">
-                    {c.last_post_url ? (
-                      <a href={c.last_post_url} target="_blank" rel="noreferrer" className="text-indigo-600 hover:underline">
-                        查看贴文 ↗
-                      </a>
-                    ) : (
-                      '未发布'
-                    )}
-                  </td>
-                  <td className="px-4 py-2.5 text-right">
-                    <button
-                      type="button"
-                      onClick={() => setPublishTarget(c)}
-                      className="rounded-md border border-slate-200 px-2.5 py-1 text-slate-700 hover:bg-slate-100"
-                    >
-                      登记发帖
-                    </button>
-                  </td>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3.5 py-2.5 text-xs text-indigo-900">
+            <span>
+              点「派发发布」由 Agent 自动发文并回填帖子链接、自动开启防刷屏间隔与 7 天效果追踪；仅当你自己在外部手动发帖时，才需要点「手动补录」。
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowNewChannel(true)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 border border-indigo-200 hover:bg-indigo-50"
+            >
+              <Plus className="h-3.5 w-3.5" /> 新增渠道
+            </button>
+          </div>
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
+            <table className="w-full min-w-[680px] text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                <tr>
+                  <th className="px-4 py-2.5 font-medium">推广平台</th>
+                  <th className="px-4 py-2.5 font-medium">防刷屏间隔</th>
+                  <th className="px-4 py-2.5 font-medium">当前状态</th>
+                  <th className="px-4 py-2.5 font-medium">最近发布</th>
+                  <th className="px-4 py-2.5 text-right font-medium">操作</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {channels.map((c) => (
+                  <tr key={c.id} className="hover:bg-slate-50/60">
+                    <td className="px-4 py-2.5">
+                      <div className="flex items-center gap-1.5 font-medium text-slate-800">
+                        <span>{c.label}</span>
+                        {c.url && (
+                          <a
+                            href={c.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-slate-400 hover:text-indigo-600"
+                            title="打开平台主页"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {formatChannelMode(c.mode)}
+                        {c.notes ? ` · ${c.notes}` : ''}
+                      </div>
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-600">{c.cooldown_days} 天</td>
+                    <td className="px-4 py-2.5">
+                      {c.is_eligible ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">
+                          <Zap className="h-3 w-3" />可发布
+                        </span>
+                      ) : c.cooldown_remaining_days > 0 ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-700">
+                          <Clock className="h-3 w-3" />间隔中 · 剩 {c.cooldown_remaining_days} 天
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-600">
+                          {formatChannelStatus(c.status)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-500">
+                      {c.last_post_url ? (
+                        <a href={c.last_post_url} target="_blank" rel="noreferrer" className="text-indigo-600 hover:underline">
+                          查看帖子 ↗
+                        </a>
+                      ) : (
+                        '未发布'
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        {c.is_eligible && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleDispatchChannel(c)}
+                            className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                            title="派发给 Agent 自动撰写/适配文案并发布，成功后自动回填链接"
+                          >
+                            <Send className="h-3 w-3" /> 派发发布
+                          </button>
+                        )}
+                        {c.status !== 'ready' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleSetChannelStatus(c, 'ready', '')}
+                            className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                            title="账号或前提就绪后，恢复为可发布状态"
+                          >
+                            恢复可用
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setPublishTarget(c)}
+                          className="rounded-md border border-slate-200 px-2 py-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                          title="仅用于手动补录你在外部自己发的帖子链接"
+                        >
+                          手动补录
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -1229,7 +1355,9 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <MessageSquare className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px]">{f.category}</span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">
+                          {formatFeedbackCategory(f.category)}
+                        </span>
                         <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${stBadge.cls}`}>
                           {stBadge.label}
                         </span>
@@ -1260,7 +1388,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                           onClick={() => openPromoteModal(f)}
                           className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 font-medium text-indigo-700 hover:bg-indigo-100"
                         >
-                          <ArrowRightCircle className="h-3.5 w-3.5" /> 转入泳道
+                          <ArrowRightCircle className="h-3.5 w-3.5" /> 转为待办
                         </button>
                       )}
                       {f.status !== 'resolved' && (
@@ -1318,7 +1446,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <FileText className="h-4 w-4 text-indigo-600" />
-                唯一事实源 (`facts.md`，防止 AI 宣传未上线功能)
+                产品资料库 (`facts.md`，确保对外文案准确不夸大)
               </div>
               <button
                 type="button"
@@ -1326,7 +1454,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                 onClick={handleSaveFacts}
                 className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
               >
-                保存事实源
+                保存资料
               </button>
             </div>
             <textarea
@@ -1344,14 +1472,14 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <Settings2 className="h-4 w-4 text-indigo-600" />
-                持续追踪与自动采集配置
+                自动监控与数据统计设置
               </div>
               <button
                 type="submit"
                 disabled={busy}
                 className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
               >
-                保存追踪配置
+                保存设置
               </button>
             </div>
             <label className="flex items-center gap-2 text-xs text-slate-700">
@@ -1360,7 +1488,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                 checked={trackingForm.auto_collect_enabled}
                 onChange={(e) => setTrackingForm({ ...trackingForm, auto_collect_enabled: e.target.checked })}
               />
-              开启后端定时自动采集（每 6 小时采 GitHub Traffic/Release/SSL/探活并同步 PR 状态，每小时按黄金曲线回采活跃发帖）
+              开启定时自动更新（每 6 小时同步 GitHub 流量/Release/SSL/PR 状态，每小时自动刷新活跃帖子数据）
             </label>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block text-xs text-slate-600">
@@ -1423,8 +1551,8 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                 onChange={(e) => setNewTask({ ...newTask, lane: e.target.value as 'engineering' | 'growth' })}
                 className="rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
               >
-                <option value="engineering">工程优化</option>
-                <option value="growth">推广分发</option>
+                <option value="engineering">产品与代码优化</option>
+                <option value="growth">推广与发布计划</option>
               </select>
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -1433,8 +1561,8 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                 onChange={(e) => setNewTask({ ...newTask, tier: Number(e.target.value) })}
                 className="rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
               >
-                <option value={1}>Tier 1（直接 PR/执行）</option>
-                <option value={2}>Tier 2（先提案审批）</option>
+                <option value={1}>自动执行（直接提 PR/发文）</option>
+                <option value={2}>需先确认（先出方案确认）</option>
               </select>
               <input
                 type="number"
@@ -1557,7 +1685,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
           <form onSubmit={handlePromoteFeedback} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">将反馈转入执行泳道</h2>
+              <h2 className="text-base font-semibold">将反馈转为待办任务</h2>
               <button type="button" onClick={() => setPromoteTarget(null)} className="text-slate-400 hover:text-slate-700">
                 <X className="h-4 w-4" />
               </button>
@@ -1569,16 +1697,16 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                 onChange={(e) => setPromoteForm({ ...promoteForm, lane: e.target.value as 'engineering' | 'growth' })}
                 className="rounded-lg border border-slate-200 px-2.5 py-2 text-base sm:text-sm"
               >
-                <option value="engineering">工程泳道</option>
-                <option value="growth">推广泳道</option>
+                <option value="engineering">产品与代码优化</option>
+                <option value="growth">推广与发布计划</option>
               </select>
               <select
                 value={promoteForm.tier}
                 onChange={(e) => setPromoteForm({ ...promoteForm, tier: Number(e.target.value) })}
                 className="rounded-lg border border-slate-200 px-2.5 py-2 text-base sm:text-sm"
               >
-                <option value={1}>Tier 1</option>
-                <option value={2}>Tier 2</option>
+                <option value={1}>自动执行</option>
+                <option value={2}>需先确认</option>
               </select>
               <input
                 type="number"
@@ -1694,8 +1822,8 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
           <form onSubmit={handleTriggerRun} className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-xl">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">手动触发 · {project.name}</h2>
-                <p className="text-xs text-slate-500">提交后 1 分钟内由本机 Runner 自动认领并推回执</p>
+                <h2 className="text-base font-semibold text-slate-900">运行 Agent · {project.name}</h2>
+                <p className="text-xs text-slate-500">提交后 1 分钟内由本机自动认领执行并推送结果</p>
               </div>
               <button
                 type="button"
@@ -1709,10 +1837,11 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
             <div className="grid grid-cols-2 gap-2">
               {(
                 [
-                  ['optimize_loop', '🚀 一键优化 Loop', '全链路盘点 → 选最高 ROI → 改代码提 PR'],
-                  ['build', '🛠 工程优化提 PR', '认领工程队列 Top 1 任务并提 PR'],
-                  ['pulse', '📡 每日脉冲 & 推广', '采指标、分诊反馈并推 1 个渠道'],
-                  ['review', '📊 战略复盘重排', '归因复盘并重排工程/推广优先级'],
+                  ['blitz', '🔥 集中铺量冲刺', '批量推进所有可用推广渠道，加快上线曝光'],
+                  ['optimize_loop', '🚀 一键产品优化', '盘点项目痛点 → 选最高 ROI → 改代码提 PR'],
+                  ['build', '🛠 代码优化提 PR', '认领产品与代码优化列表中的高优任务提 PR'],
+                  ['pulse', '📡 日常巡检与发帖', '采集指标、整理反馈并推进下一批可用渠道'],
+                  ['review', '📊 数据复盘与排期', '复盘效果归因并调整后续产品与推广排期'],
                 ] as const
               ).map(([modeKey, label, desc]) => (
                 <button
@@ -1720,6 +1849,8 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                   type="button"
                   onClick={() => setRunMode(modeKey)}
                   className={`rounded-xl border p-3 text-left transition ${
+                    modeKey === 'blitz' ? 'col-span-2 ' : ''
+                  }${
                     runMode === modeKey
                       ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500'
                       : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
@@ -1775,11 +1906,80 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         </div>
       )}
 
-      {/* Modal: Mark Channel Published (locks cooldown + creates PublishedPost + UTM helper) */}
+      {/* Modal: New Channel */}
+      {showNewChannel && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <form onSubmit={handleCreateChannel} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold">新增推广渠道</h2>
+              <button type="button" onClick={() => setShowNewChannel(false)} className="text-slate-400 hover:text-slate-700">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                required
+                placeholder="标识如 zhihu / douyin"
+                value={newChannel.channel_key}
+                onChange={(e) => setNewChannel({ ...newChannel, channel_key: e.target.value })}
+                className="rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
+              />
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={newChannel.cooldown_days}
+                onChange={(e) => setNewChannel({ ...newChannel, cooldown_days: Number(e.target.value) || 14 })}
+                placeholder="防刷屏天数"
+                className="rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
+              />
+            </div>
+            <input
+              required
+              placeholder="渠道名称（如 知乎专栏与问答）"
+              value={newChannel.label}
+              onChange={(e) => setNewChannel({ ...newChannel, label: e.target.value })}
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
+            />
+            <input
+              placeholder="发布入口 URL（可选，如 https://zhuanlan.zhihu.com/write）"
+              value={newChannel.url}
+              onChange={(e) => setNewChannel({ ...newChannel, url: e.target.value })}
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
+            />
+            <select
+              value={newChannel.mode}
+              onChange={(e) => setNewChannel({ ...newChannel, mode: e.target.value })}
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
+            >
+              <option value="autonomous_browser_with_handoff">浏览器自动发布</option>
+              <option value="autonomous_github_api">GitHub 自动提交</option>
+              <option value="manual">手动发布</option>
+            </select>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowNewChannel(false)} className="rounded-lg border px-4 py-2 text-sm">
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+              >
+                添加渠道
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Manual Backfill Channel Post (fallback only; Agent auto-fills on publish) */}
       {publishTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
           <form onSubmit={handleMarkPublished} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
-            <h2 className="text-base font-semibold">登记发帖 · {publishTarget.label}</h2>
+            <h2 className="text-base font-semibold">手动补录发帖记录 · {publishTarget.label}</h2>
+            <p className="rounded-lg bg-slate-50 p-2.5 text-[11px] text-slate-600">
+              仅用于补录你自己在外部手动发布的帖子；由 Agent 点击「派发发布」完成的帖子会自动回填链接并开启追踪，无需手填。
+            </p>
             {(() => {
               const utmBase = String(project.tracking_config?.utm_base_url || project.homepage_url || '')
               const utm = buildClientUtmUrl(utmBase, publishTarget.channel_key, slug)
@@ -1787,12 +1987,12 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               return (
                 <div className="rounded-lg border border-indigo-100 bg-indigo-50/60 p-2.5 text-[11px]">
                   <div className="flex items-center justify-between text-indigo-800">
-                    <span className="font-medium">推荐带 UTM 归因参数的落地页链接：</span>
+                    <span className="font-medium">推荐带来源追踪参数（UTM）的官网链接：</span>
                     <button
                       type="button"
                       onClick={async () => {
                         await navigator.clipboard.writeText(utm)
-                        onToast('已复制 UTM 归因链接')
+                        onToast('已复制追踪链接')
                       }}
                       className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline"
                     >
@@ -1804,7 +2004,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               )
             })()}
             <input
-              placeholder="帖子标题（便于在内容追踪列表辨认）"
+              placeholder="帖子标题（便于在发帖效果列表辨认）"
               value={publishTitle}
               onChange={(e) => setPublishTitle(e.target.value)}
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
@@ -1812,14 +2012,14 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
             <input
               required
               type="url"
-              placeholder="帖子 URL（如 https://www.v2ex.com/t/...）"
+              placeholder="帖子 URL（如 https://www.bilibili.com/video/...）"
               value={publishUrl}
               onChange={(e) => setPublishUrl(e.target.value)}
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
             />
             <div className="grid grid-cols-[1fr_110px] gap-2">
               <input
-                placeholder="事件备注（显示在趋势图锚点）"
+                placeholder="备注（显示在趋势图节点）"
                 value={publishNote}
                 onChange={(e) => setPublishNote(e.target.value)}
                 className="rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
@@ -1835,7 +2035,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               />
             </div>
             <p className="text-[11px] text-slate-400">
-              登记后将同步锁定 {publishTarget.cooldown_days} 天渠道冷却，并在「内容追踪」中自动追踪 {publishTrackDays} 天后结案归档。
+              补录后将同步开启 {publishTarget.cooldown_days} 天防刷屏间隔，并在「发帖效果」中持续追踪 {publishTrackDays} 天。
             </p>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setPublishTarget(null)} className="rounded-lg border px-4 py-2 text-sm">
@@ -1846,7 +2046,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                 disabled={busy}
                 className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700"
               >
-                确认登记并追踪
+                保存并追踪
               </button>
             </div>
           </form>

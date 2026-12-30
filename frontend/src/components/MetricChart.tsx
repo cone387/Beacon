@@ -115,10 +115,10 @@ export function MetricChart({ data }: Props) {
           </span>
           <span className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-indigo-600" />常规采样
+              <span className="h-2 w-2 rounded-full bg-indigo-600" />常规记录
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-amber-500" />推广/发版事件锚点
+              <span className="h-2 w-2 rounded-full bg-amber-500" />发帖/发版节点
             </span>
           </span>
         </div>

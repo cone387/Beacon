@@ -97,6 +97,28 @@ export const api = {
     }),
 
   listChannels: (slug: string) => request<ChannelItem[]>(`/api/v1/projects/${slug}/channels`),
+  createChannel: (
+    slug: string,
+    body: { channel_key: string; label: string; url?: string; mode?: string; cooldown_days?: number; status?: string; notes?: string },
+  ) =>
+    request<ChannelItem>(`/api/v1/projects/${slug}/channels`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateChannel: (
+    slug: string,
+    key: string,
+    body: { label?: string; url?: string; mode?: string; cooldown_days?: number; status?: string; notes?: string },
+  ) =>
+    request<ChannelItem>(`/api/v1/projects/${slug}/channels/${key}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  dispatchChannel: (slug: string, key: string, body?: { focus?: string }) =>
+    request<ApprovalAction>(`/api/v1/projects/${slug}/channels/${key}/dispatch`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
   publishChannel: (
     slug: string,
     key: string,

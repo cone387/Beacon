@@ -231,4 +231,4 @@ export interface NotificationSettings {
   updated_at: string | null
 }
 
-export type ManualTriggerMode = 'pulse' | 'build' | 'review' | 'optimize_loop'
+export type ManualTriggerMode = 'blitz' | 'pulse' | 'build' | 'review' | 'optimize_loop'
