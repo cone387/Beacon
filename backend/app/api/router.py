@@ -17,7 +17,9 @@ from ..models import (
     ChannelState,
     FeedbackEntry,
     MetricSnapshot,
+    PostMetricSnapshot,
     Project,
+    PublishedPost,
     TaskItem,
 )
 from ..schemas import (
@@ -33,6 +35,7 @@ from ..schemas import (
     ChannelUpdate,
     FeedbackCreateIn,
     FeedbackOut,
+    FeedbackPromoteIn,
     FeedbackUpdateIn,
     ManualTriggerIn,
     MetricCreateIn,
@@ -41,16 +44,22 @@ from ..schemas import (
     NotificationSettingsUpdate,
     NotificationTestIn,
     OpsImportIn,
+    PostCreateIn,
+    PostOut,
+    PostSnapshotCreateIn,
+    PostSnapshotOut,
+    PostUpdateIn,
     ProjectCreate,
     ProjectDetail,
     ProjectSummary,
     ProjectUpdate,
     TaskCreate,
     TaskOut,
+    TaskRunIn,
     TaskUpdate,
 )
 from ..services.action_executor import resolve_action_in_db
-from ..services.collector import collect_project_metrics
+from ..services.collector import collect_project_metrics, sync_project_prs_in_db
 from ..services.feishu_bridge import feishu_bridge
 from ..services.notifier import (
     get_channel_readiness,
@@ -59,6 +68,13 @@ from ..services.notifier import (
     send_feishu_text,
     send_reminders,
 )
+from ..services.post_collector import (
+    build_utm_url,
+    collect_post_metrics_from_web,
+    record_post_snapshot_in_db,
+    supports_auto_collect,
+)
+from ..services.scheduler import beacon_scheduler
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_auth)])
 public_router = APIRouter(prefix="/api/v1")
@@ -119,6 +135,19 @@ def _project_to_summary(db: Session, p: Project, include_facts: bool = False) ->
     ).all()
     channels = db.scalars(select(ChannelState).where(ChannelState.project_id == p.id)).all()
     ready_count = sum(1 for c in channels if _channel_to_out(c).is_eligible)
+    open_feedback_count = len(
+        db.scalars(
+            select(FeedbackEntry.id).where(FeedbackEntry.project_id == p.id, FeedbackEntry.status == "open")
+        ).all()
+    )
+    active_posts_count = len(
+        db.scalars(
+            select(PublishedPost.id).where(
+                PublishedPost.project_id == p.id,
+                PublishedPost.tracking_status == "active",
+            )
+        ).all()
+    )
 
     base = dict(
         id=p.id,
@@ -139,9 +168,11 @@ def _project_to_summary(db: Session, p: Project, include_facts: bool = False) ->
         latest_site_ok=latest_metric.site_ok if latest_metric else None,
         pending_actions_count=len(pending_actions),
         ready_channels_count=ready_count,
+        open_feedback_count=open_feedback_count,
+        active_posts_count=active_posts_count,
     )
     if include_facts:
-        return ProjectDetail(**base, facts_md=p.facts_md)
+        return ProjectDetail(**base, facts_md=p.facts_md, tracking_config=p.tracking_config or {})
     return ProjectSummary(**base)
 
 
@@ -184,6 +215,72 @@ def _action_to_out(db: Session, a: ApprovalAction) -> ActionOut:
     )
 
 
+def _post_to_out(db: Session, post: PublishedPost, channel_labels: dict[str, str] | None = None) -> PostOut:
+    now = datetime.now(timezone.utc)
+    pub = _ensure_utc(post.published_at) or now
+    until = _ensure_utc(post.tracking_until)
+    age_hours = max(0, int((now - pub).total_seconds() // 3600))
+    remaining_days = 0
+    if until is not None and until > now and post.tracking_status == "active":
+        remaining_days = max(1, int((until - now).total_seconds() // 86400) + 1)
+
+    label = ""
+    if channel_labels is not None:
+        label = channel_labels.get(post.channel_key, post.channel_key)
+    else:
+        ch = db.scalar(
+            select(ChannelState).where(
+                ChannelState.project_id == post.project_id,
+                ChannelState.channel_key == post.channel_key,
+            )
+        )
+        label = ch.label if ch else post.channel_key
+
+    snaps_count = len(db.scalars(select(PostMetricSnapshot.id).where(PostMetricSnapshot.post_id == post.id)).all())
+
+    return PostOut(
+        id=post.id,
+        project_id=post.project_id,
+        channel_key=post.channel_key,
+        channel_label=label,
+        title=post.title,
+        post_url=post.post_url,
+        utm_url=post.utm_url,
+        published_at=post.published_at,
+        tracking_status=post.tracking_status,
+        tracking_until=post.tracking_until,
+        last_checked_at=post.last_checked_at,
+        is_alive=post.is_alive,
+        latest_views=post.latest_views,
+        latest_likes=post.latest_likes,
+        latest_bookmarks=post.latest_bookmarks,
+        latest_comments=post.latest_comments,
+        latest_shares=post.latest_shares,
+        latest_clicks=post.latest_clicks,
+        baseline_stars=post.baseline_stars,
+        star_delta_7d=post.star_delta_7d,
+        notes=post.notes,
+        last_error=post.last_error,
+        created_at=post.created_at,
+        updated_at=post.updated_at,
+        age_hours=age_hours,
+        remaining_track_days=remaining_days,
+        snapshots_count=snaps_count,
+        supports_auto_collect=supports_auto_collect(post.post_url),
+    )
+
+
+def _next_task_code(db: Session, project_id: int, lane: str) -> str:
+    prefix = "E" if lane == "engineering" else "G"
+    existing = db.scalars(select(TaskItem.code).where(TaskItem.project_id == project_id)).all()
+    max_num = 0
+    for code in existing:
+        m = re.match(rf"^{prefix}(\d+)$", code.strip(), re.IGNORECASE)
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    return f"{prefix}{max_num + 1}"
+
+
 # --- Health ---
 @public_router.get("/health")
 def health(db: Session = Depends(get_db)) -> dict[str, Any]:
@@ -198,6 +295,7 @@ def health(db: Session = Depends(get_db)) -> dict[str, Any]:
             "connected": bool(feishu_bridge.running and feishu_bridge.connected_app_id),
             "last_error": feishu_bridge.last_error,
         },
+        "scheduler": beacon_scheduler.status_dict(),
     }
 
 
@@ -222,6 +320,7 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)):
         phase=payload.phase,
         autonomy_mode=payload.autonomy_mode,
         facts_md=payload.facts_md,
+        tracking_config=payload.tracking_config,
     )
     db.add(proj)
     db.flush()
@@ -305,6 +404,57 @@ def delete_task(slug: str, task_id: int, db: Session = Depends(get_db)):
     db.commit()
 
 
+@router.post("/projects/{slug}/tasks/{task_id}/run", response_model=ActionOut, status_code=201)
+def run_task_now(slug: str, task_id: int, payload: TaskRunIn | None = None, db: Session = Depends(get_db)):
+    """对单条泳道任务一键放行并直接派发给本机 Runner 执行，无需绕道飞书卡片审批。"""
+    proj = _get_project_or_404(db, slug)
+    task = db.scalar(select(TaskItem).where(TaskItem.project_id == proj.id, TaskItem.id == task_id))
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    now = datetime.now(timezone.utc)
+    if task.status in ("pending", "backlog", "deferred", "awaiting_approval"):
+        task.status = "approved"
+
+    mode = "build" if task.lane == "engineering" else "pulse"
+    action_id = f"{slug}-task-{task.code.lower()}-{int(now.timestamp())}"
+    if db.scalar(select(ApprovalAction).where(ApprovalAction.action_id == action_id)):
+        action_id = f"{action_id}-{now.microsecond}"
+
+    extra_focus = (payload.focus.strip() if payload and payload.focus else "")
+    detail_lines = [
+        f"定向任务：{task.code} · {task.title}",
+        f"泳道：{task.lane} (Tier {task.tier} / P{task.priority})",
+    ]
+    if task.rationale:
+        detail_lines.append(f"背景：{task.rationale}")
+    if extra_focus:
+        detail_lines.append(f"补充指令：{extra_focus}")
+
+    action = ApprovalAction(
+        action_id=action_id,
+        project_id=proj.id,
+        kind="manual_run",
+        target_code=task.code,
+        title=f"定向执行 {task.code} · {task.title}"[:240],
+        summary=task.rationale or f"立即执行泳道任务 {task.code}：{task.title}",
+        detail="\n".join(detail_lines),
+        reference_url=task.pr_url or proj.homepage_url or (f"https://github.com/{proj.repo}" if proj.repo else ""),
+        buttons=[],
+        status="resolved",
+        choice=mode,
+        choice_label=f"立即执行 {task.code}",
+        resolved_via="web_ui",
+        resolved_at=now,
+        dispatch_status="queued",
+        execution_result=f"已从泳道一键派发任务 {task.code}，等待本机 Runner 认领执行（1 分钟内）",
+    )
+    db.add(action)
+    db.commit()
+    db.refresh(action)
+    return _action_to_out(db, action)
+
+
 # --- Channels ---
 @router.get("/projects/{slug}/channels", response_model=list[ChannelOut])
 def list_channels(slug: str, db: Session = Depends(get_db)):
@@ -346,25 +496,56 @@ def mark_channel_published(slug: str, channel_key: str, payload: ChannelPublishI
     ch = db.scalar(select(ChannelState).where(ChannelState.project_id == proj.id, ChannelState.channel_key == channel_key))
     if ch is None:
         raise HTTPException(status_code=404, detail="Channel not found")
-    ch.last_posted_at = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    ch.last_posted_at = now
     ch.last_post_url = payload.post_url
 
     latest = db.scalar(
         select(MetricSnapshot).where(MetricSnapshot.project_id == proj.id).order_by(desc(MetricSnapshot.recorded_at)).limit(1)
     )
+    baseline_stars = latest.stars if latest else 0
+    note = payload.event_note or f"发布至 {ch.label}"
     db.add(
         MetricSnapshot(
             project_id=proj.id,
-            stars=latest.stars if latest else 0,
+            stars=baseline_stars,
             forks=latest.forks if latest else 0,
             open_issues=latest.open_issues if latest else 0,
             open_prs=latest.open_prs if latest else 0,
             license_spdx=latest.license_spdx if latest else "",
             site_ok=latest.site_ok if latest else True,
             site_latency_ms=latest.site_latency_ms if latest else 0,
-            event_note=payload.event_note or f"发布至 {ch.label}",
+            event_note=note,
+            extra_metrics=latest.extra_metrics if latest and latest.extra_metrics else {},
         )
     )
+
+    # Automatically create a PublishedPost tracking record (avoid duplicate URL)
+    existing_post = db.scalar(
+        select(PublishedPost).where(
+            PublishedPost.project_id == proj.id,
+            PublishedPost.post_url == payload.post_url,
+        )
+    )
+    if existing_post is None:
+        utm_base = str((proj.tracking_config or {}).get("utm_base_url") or proj.homepage_url or "")
+        campaign = f"{proj.slug}_{now.strftime('%Y%m%d')}"
+        utm_url = payload.utm_url.strip() or build_utm_url(utm_base, ch.channel_key, campaign)
+        db.add(
+            PublishedPost(
+                project_id=proj.id,
+                channel_key=ch.channel_key,
+                title=payload.title.strip() or note,
+                post_url=payload.post_url,
+                utm_url=utm_url,
+                published_at=now,
+                tracking_status="active",
+                tracking_until=now + timedelta(days=payload.track_days),
+                baseline_stars=baseline_stars,
+                notes=payload.event_note,
+            )
+        )
+
     db.commit()
     db.refresh(ch)
     return _channel_to_out(ch)
@@ -656,7 +837,12 @@ def record_metric(slug: str, payload: MetricCreateIn, db: Session = Depends(get_
 @router.post("/projects/{slug}/collect", response_model=MetricOut)
 def trigger_collect(slug: str, db: Session = Depends(get_db)):
     proj = _get_project_or_404(db, slug)
-    data = collect_project_metrics(proj.repo, proj.homepage_url)
+    data = collect_project_metrics(proj.repo, proj.homepage_url, proj.tracking_config or {})
+    synced_prs = sync_project_prs_in_db(db, proj)
+    if synced_prs:
+        extra = dict(data.get("extra_metrics") or {})
+        extra["synced_prs"] = synced_prs
+        data["extra_metrics"] = extra
     snap = MetricSnapshot(project_id=proj.id, **data)
     db.add(snap)
     db.commit()
@@ -665,11 +851,12 @@ def trigger_collect(slug: str, db: Session = Depends(get_db)):
 
 
 @router.get("/projects/{slug}/feedback", response_model=list[FeedbackOut])
-def list_feedback(slug: str, db: Session = Depends(get_db)):
+def list_feedback(slug: str, status: str | None = None, db: Session = Depends(get_db)):
     proj = _get_project_or_404(db, slug)
-    return db.scalars(
-        select(FeedbackEntry).where(FeedbackEntry.project_id == proj.id).order_by(desc(FeedbackEntry.created_at))
-    ).all()
+    stmt = select(FeedbackEntry).where(FeedbackEntry.project_id == proj.id)
+    if status:
+        stmt = stmt.where(FeedbackEntry.status == status)
+    return db.scalars(stmt.order_by(desc(FeedbackEntry.created_at))).all()
 
 
 @router.post("/projects/{slug}/feedback", response_model=FeedbackOut, status_code=201)
@@ -693,6 +880,289 @@ def update_feedback(slug: str, feedback_id: int, payload: FeedbackUpdateIn, db: 
     db.commit()
     db.refresh(fb)
     return fb
+
+
+@router.delete("/projects/{slug}/feedback/{feedback_id}", status_code=204)
+def delete_feedback(slug: str, feedback_id: int, db: Session = Depends(get_db)):
+    proj = _get_project_or_404(db, slug)
+    fb = db.scalar(select(FeedbackEntry).where(FeedbackEntry.project_id == proj.id, FeedbackEntry.id == feedback_id))
+    if fb is None:
+        raise HTTPException(status_code=404, detail="Feedback not found")
+    db.delete(fb)
+    db.commit()
+
+
+@router.post("/projects/{slug}/feedback/{feedback_id}/promote")
+def promote_feedback_to_task(
+    slug: str,
+    feedback_id: int,
+    payload: FeedbackPromoteIn,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """一键将用户反馈转为工程/推广泳道任务，标记反馈为 triaged，可选立即派发给本机 Runner。"""
+    proj = _get_project_or_404(db, slug)
+    fb = db.scalar(select(FeedbackEntry).where(FeedbackEntry.project_id == proj.id, FeedbackEntry.id == feedback_id))
+    if fb is None:
+        raise HTTPException(status_code=404, detail="Feedback not found")
+
+    code = payload.code.strip().upper() or _next_task_code(db, proj.id, payload.lane)
+    if db.scalar(select(TaskItem).where(TaskItem.project_id == proj.id, TaskItem.code == code)):
+        code = _next_task_code(db, proj.id, payload.lane)
+
+    title = payload.title.strip() or fb.content.strip().splitlines()[0][:120]
+    rationale_parts = [f"来自反馈池 [{fb.category}]（来源：{fb.source}）", fb.content.strip()]
+    if fb.source_url:
+        rationale_parts.append(f"原链接：{fb.source_url}")
+
+    task = TaskItem(
+        project_id=proj.id,
+        code=code,
+        lane=payload.lane,
+        tier=payload.tier,
+        priority=payload.priority,
+        title=title,
+        status="approved" if payload.dispatch_now else "pending",
+        rationale="\n".join(rationale_parts),
+    )
+    db.add(task)
+    fb.status = "triaged"
+    fb.linked_task_code = code
+
+    created_action: ApprovalAction | None = None
+    if payload.dispatch_now:
+        now = datetime.now(timezone.utc)
+        mode = "build" if payload.lane == "engineering" else "pulse"
+        action_id = f"{slug}-fb-{fb.id}-{code.lower()}-{int(now.timestamp())}"
+        created_action = ApprovalAction(
+            action_id=action_id,
+            project_id=proj.id,
+            kind="manual_run",
+            target_code=code,
+            title=f"反馈转执行 {code} · {title}"[:240],
+            summary=f"用户反馈（{fb.source}）：{fb.content[:140]}",
+            detail="\n".join(rationale_parts),
+            reference_url=fb.source_url or proj.homepage_url or "",
+            buttons=[],
+            status="resolved",
+            choice=mode,
+            choice_label=f"反馈转执行 {code}",
+            resolved_via="web_ui",
+            resolved_at=now,
+            dispatch_status="queued",
+            execution_result=f"已由反馈 #{fb.id} 生成 {code} 并派发给本机 Runner",
+        )
+        db.add(created_action)
+
+    db.commit()
+    db.refresh(fb)
+    db.refresh(task)
+    if created_action is not None:
+        db.refresh(created_action)
+
+    return {
+        "feedback": FeedbackOut.model_validate(fb).model_dump(mode="json"),
+        "task": TaskOut.model_validate(task).model_dump(mode="json"),
+        "action": _action_to_out(db, created_action).model_dump(mode="json") if created_action else None,
+    }
+
+
+# --- Published Posts & Content Tracking ---
+@router.get("/projects/{slug}/posts", response_model=list[PostOut])
+def list_posts(slug: str, tracking_status: str | None = None, db: Session = Depends(get_db)):
+    proj = _get_project_or_404(db, slug)
+    stmt = select(PublishedPost).where(PublishedPost.project_id == proj.id)
+    if tracking_status:
+        stmt = stmt.where(PublishedPost.tracking_status == tracking_status)
+    posts = db.scalars(stmt.order_by(desc(PublishedPost.published_at))).all()
+    channels = db.scalars(select(ChannelState).where(ChannelState.project_id == proj.id)).all()
+    label_map = {c.channel_key: c.label for c in channels}
+    return [_post_to_out(db, p, label_map) for p in posts]
+
+
+@router.post("/projects/{slug}/posts", response_model=PostOut, status_code=201)
+def create_post(slug: str, payload: PostCreateIn, db: Session = Depends(get_db)):
+    proj = _get_project_or_404(db, slug)
+    now = _ensure_utc(payload.published_at) or datetime.now(timezone.utc)
+    latest = db.scalar(
+        select(MetricSnapshot).where(MetricSnapshot.project_id == proj.id).order_by(desc(MetricSnapshot.recorded_at)).limit(1)
+    )
+    baseline_stars = latest.stars if latest else 0
+
+    utm_base = str((proj.tracking_config or {}).get("utm_base_url") or proj.homepage_url or "")
+    campaign = f"{proj.slug}_{now.strftime('%Y%m%d')}"
+    utm_url = payload.utm_url.strip() or build_utm_url(utm_base, payload.channel_key, campaign)
+
+    ch = db.scalar(
+        select(ChannelState).where(
+            ChannelState.project_id == proj.id,
+            ChannelState.channel_key == payload.channel_key,
+        )
+    )
+    title = payload.title.strip() or f"发布至 {ch.label if ch else payload.channel_key}"
+
+    post = PublishedPost(
+        project_id=proj.id,
+        channel_key=payload.channel_key,
+        title=title,
+        post_url=payload.post_url.strip(),
+        utm_url=utm_url,
+        published_at=now,
+        tracking_status="active",
+        tracking_until=now + timedelta(days=payload.track_days),
+        baseline_stars=baseline_stars,
+        notes=payload.notes.strip(),
+    )
+    db.add(post)
+
+    if payload.update_channel and ch is not None:
+        ch.last_posted_at = now
+        ch.last_post_url = post.post_url
+        db.add(
+            MetricSnapshot(
+                project_id=proj.id,
+                stars=baseline_stars,
+                forks=latest.forks if latest else 0,
+                open_issues=latest.open_issues if latest else 0,
+                open_prs=latest.open_prs if latest else 0,
+                license_spdx=latest.license_spdx if latest else "",
+                site_ok=latest.site_ok if latest else True,
+                site_latency_ms=latest.site_latency_ms if latest else 0,
+                event_note=title[:200],
+                extra_metrics=latest.extra_metrics if latest and latest.extra_metrics else {},
+            )
+        )
+
+    db.commit()
+    db.refresh(post)
+    return _post_to_out(db, post)
+
+
+@router.patch("/projects/{slug}/posts/{post_id}", response_model=PostOut)
+def update_post(slug: str, post_id: int, payload: PostUpdateIn, db: Session = Depends(get_db)):
+    proj = _get_project_or_404(db, slug)
+    post = db.scalar(select(PublishedPost).where(PublishedPost.project_id == proj.id, PublishedPost.id == post_id))
+    if post is None:
+        raise HTTPException(status_code=404, detail="Post not found")
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(post, field, value)
+    db.commit()
+    db.refresh(post)
+    return _post_to_out(db, post)
+
+
+@router.delete("/projects/{slug}/posts/{post_id}", status_code=204)
+def delete_post(slug: str, post_id: int, db: Session = Depends(get_db)):
+    proj = _get_project_or_404(db, slug)
+    post = db.scalar(select(PublishedPost).where(PublishedPost.project_id == proj.id, PublishedPost.id == post_id))
+    if post is None:
+        raise HTTPException(status_code=404, detail="Post not found")
+    db.delete(post)
+    db.commit()
+
+
+@router.get("/projects/{slug}/posts/{post_id}/snapshots", response_model=list[PostSnapshotOut])
+def list_post_snapshots(slug: str, post_id: int, db: Session = Depends(get_db)):
+    proj = _get_project_or_404(db, slug)
+    post = db.scalar(select(PublishedPost).where(PublishedPost.project_id == proj.id, PublishedPost.id == post_id))
+    if post is None:
+        raise HTTPException(status_code=404, detail="Post not found")
+    return db.scalars(
+        select(PostMetricSnapshot)
+        .where(PostMetricSnapshot.post_id == post.id)
+        .order_by(PostMetricSnapshot.recorded_at.asc())
+    ).all()
+
+
+@router.post("/projects/{slug}/posts/{post_id}/snapshots", response_model=PostOut, status_code=201)
+def add_post_snapshot(slug: str, post_id: int, payload: PostSnapshotCreateIn, db: Session = Depends(get_db)):
+    proj = _get_project_or_404(db, slug)
+    post = db.scalar(select(PublishedPost).where(PublishedPost.project_id == proj.id, PublishedPost.id == post_id))
+    if post is None:
+        raise HTTPException(status_code=404, detail="Post not found")
+    extra = dict(payload.extra_data or {})
+    if payload.new_comments:
+        extra["recent_comments"] = payload.new_comments
+    record_post_snapshot_in_db(
+        db,
+        post,
+        is_alive=payload.is_alive,
+        views=payload.views,
+        likes=payload.likes,
+        bookmarks=payload.bookmarks,
+        comments=payload.comments,
+        shares=payload.shares,
+        clicks=payload.clicks,
+        extra_data=extra,
+        new_comments=payload.new_comments,
+        sync_comments_to_feedback=payload.sync_comments_to_feedback,
+    )
+    return _post_to_out(db, post)
+
+
+@router.post("/projects/{slug}/posts/{post_id}/collect", response_model=PostOut)
+def collect_single_post(slug: str, post_id: int, db: Session = Depends(get_db)):
+    proj = _get_project_or_404(db, slug)
+    post = db.scalar(select(PublishedPost).where(PublishedPost.project_id == proj.id, PublishedPost.id == post_id))
+    if post is None:
+        raise HTTPException(status_code=404, detail="Post not found")
+
+    res = collect_post_metrics_from_web(post.post_url)
+    if res.get("supported"):
+        record_post_snapshot_in_db(
+            db,
+            post,
+            is_alive=bool(res.get("is_alive", True)),
+            views=int(res.get("views") or 0),
+            likes=int(res.get("likes") or 0),
+            bookmarks=int(res.get("bookmarks") or 0),
+            comments=int(res.get("comments") or 0),
+            shares=int(res.get("shares") or 0),
+            extra_data=res.get("extra_data") or {},
+            title=str(res.get("title") or ""),
+            error_note=str(res.get("error") or ""),
+        )
+    else:
+        post.last_checked_at = datetime.now(timezone.utc)
+        post.last_error = str(res.get("error") or "该平台暂不支持免登录自动回采")
+        db.commit()
+        db.refresh(post)
+    return _post_to_out(db, post)
+
+
+@router.post("/projects/{slug}/posts/collect-all")
+def collect_all_active_posts(slug: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    proj = _get_project_or_404(db, slug)
+    posts = db.scalars(
+        select(PublishedPost).where(
+            PublishedPost.project_id == proj.id,
+            PublishedPost.tracking_status == "active",
+        )
+    ).all()
+    collected = 0
+    skipped = 0
+    for post in posts:
+        if not supports_auto_collect(post.post_url):
+            skipped += 1
+            continue
+        res = collect_post_metrics_from_web(post.post_url)
+        if res.get("supported"):
+            record_post_snapshot_in_db(
+                db,
+                post,
+                is_alive=bool(res.get("is_alive", True)),
+                views=int(res.get("views") or 0),
+                likes=int(res.get("likes") or 0),
+                bookmarks=int(res.get("bookmarks") or 0),
+                comments=int(res.get("comments") or 0),
+                shares=int(res.get("shares") or 0),
+                extra_data=res.get("extra_data") or {},
+                title=str(res.get("title") or ""),
+                error_note=str(res.get("error") or ""),
+            )
+            collected += 1
+        else:
+            skipped += 1
+    return {"ok": True, "collected": collected, "skipped": skipped, "total_active": len(posts)}
 
 
 # --- Import existing ops directory (e.g., C:\codespace\bbtalk-ops) ---

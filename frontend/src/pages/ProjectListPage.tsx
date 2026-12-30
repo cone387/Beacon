@@ -279,7 +279,7 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
               </div>
 
               <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-500">
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   <span className="inline-flex items-center gap-1 font-medium text-slate-700">
                     <Star className="h-3.5 w-3.5 text-amber-500" />
                     {p.latest_stars}
@@ -288,6 +288,16 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
                     <Zap className="h-3.5 w-3.5 text-emerald-500" />
                     {p.ready_channels_count} 渠道
                   </span>
+                  {p.active_posts_count > 0 && (
+                    <span className="rounded-full bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-700">
+                      {p.active_posts_count} 帖追踪
+                    </span>
+                  )}
+                  {p.open_feedback_count > 0 && (
+                    <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700">
+                      {p.open_feedback_count} 待处理反馈
+                    </span>
+                  )}
                   <span className="inline-flex items-center gap-1">
                     <Activity className={`h-3.5 w-3.5 ${p.latest_site_ok === false ? 'text-rose-500' : 'text-emerald-500'}`} />
                     {p.latest_site_ok === null ? '--' : p.latest_site_ok ? '正常' : '异常'}

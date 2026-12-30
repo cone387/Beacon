@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     github_token: str = ""
     beacon_enable_feishu_bridge: bool = False
     beacon_profile_md_path: str = ""
+    beacon_auto_collect_enabled: bool = True
+    beacon_metric_interval_minutes: int = 360
+    beacon_post_check_interval_minutes: int = 60
 
     # Authentik / OIDC 统一登录配置（标准环境变量名）
     oidc_issuer: str = ""

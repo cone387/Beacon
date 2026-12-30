@@ -24,6 +24,7 @@ class Project(Base):
     phase: Mapped[str] = mapped_column(String(80), default="seed-launch", nullable=False)
     autonomy_mode: Mapped[str] = mapped_column(String(40), default="autonomous_first", nullable=False)
     facts_md: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    tracking_config: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     notify_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -34,6 +35,7 @@ class Project(Base):
     actions: Mapped[list["ApprovalAction"]] = relationship(back_populates="project", cascade="all, delete-orphan")
     metrics: Mapped[list["MetricSnapshot"]] = relationship(back_populates="project", cascade="all, delete-orphan")
     feedbacks: Mapped[list["FeedbackEntry"]] = relationship(back_populates="project", cascade="all, delete-orphan")
+    posts: Mapped[list["PublishedPost"]] = relationship(back_populates="project", cascade="all, delete-orphan")
 
 
 class TaskItem(Base):
@@ -127,6 +129,7 @@ class MetricSnapshot(Base):
     site_ok: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     site_latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     event_note: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    extra_metrics: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
 
     project: Mapped["Project"] = relationship(back_populates="metrics")
 
@@ -140,10 +143,63 @@ class FeedbackEntry(Base):
     source: Mapped[str] = mapped_column(String(80), default="manual", nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     source_url: Mapped[str] = mapped_column(String(300), default="", nullable=False)
-    status: Mapped[str] = mapped_column(String(24), default="open", nullable=False)  # open | triaged | resolved
+    status: Mapped[str] = mapped_column(String(24), default="open", nullable=False)  # open | triaged | resolved | ignored
+    linked_task_code: Mapped[str] = mapped_column(String(32), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     project: Mapped["Project"] = relationship(back_populates="feedbacks")
+
+
+class PublishedPost(Base):
+    __tablename__ = "published_posts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False)
+    channel_key: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(240), default="", nullable=False)
+    post_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    utm_url: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)
+    tracking_status: Mapped[str] = mapped_column(
+        String(24), default="active", nullable=False
+    )  # active | paused | archived | deleted
+    tracking_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_alive: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    latest_views: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    latest_likes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    latest_bookmarks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    latest_comments: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    latest_shares: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    latest_clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    baseline_stars: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    star_delta_7d: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    last_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    project: Mapped["Project"] = relationship(back_populates="posts")
+    snapshots: Mapped[list["PostMetricSnapshot"]] = relationship(back_populates="post", cascade="all, delete-orphan")
+
+
+class PostMetricSnapshot(Base):
+    __tablename__ = "post_metric_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    post_id: Mapped[int] = mapped_column(ForeignKey("published_posts.id", ondelete="CASCADE"), index=True, nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)
+    is_alive: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    views: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    likes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    bookmarks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    comments: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    shares: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    extra_data: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+
+    post: Mapped["PublishedPost"] = relationship(back_populates="snapshots")
 
 
 class NotificationSetting(Base):

@@ -306,3 +306,135 @@ def test_notification_toggles_and_manual_trigger():
     assert q.json()[0]["action_id"] == body["action_id"]
 
 
+def test_task_run_feedback_promote_and_post_tracking_flow():
+    client = _make_client()
+
+    # 1. Create project with tracking_config
+    p = client.post(
+        "/api/v1/projects",
+        json={
+            "slug": "simmer-test",
+            "name": "Simmer",
+            "repo": "cone387/simmer",
+            "homepage_url": "https://simmer.cone387.top",
+            "tracking_config": {"docker_hub_repo": "cone387/simmer", "auto_collect_enabled": True},
+        },
+    )
+    assert p.status_code == 201
+    assert p.json()["tracking_config"]["docker_hub_repo"] == "cone387/simmer"
+
+    # 2. Record baseline metric with extra_metrics
+    m = client.post(
+        "/api/v1/projects/simmer-test/metrics",
+        json={"stars": 10, "extra_metrics": {"biz_uv": 120, "biz_signups": 14}},
+    )
+    assert m.status_code == 201
+    assert m.json()["extra_metrics"]["biz_uv"] == 120
+
+    # 3. Create feedback, promote to engineering task with dispatch_now=True
+    fb = client.post(
+        "/api/v1/projects/simmer-test/feedback",
+        json={
+            "category": "conversion_blocker",
+            "source": "v2ex",
+            "content": "官网缺少 og:image 分享封面，微信转发无预览图",
+            "source_url": "https://www.v2ex.com/t/999001",
+        },
+    )
+    assert fb.status_code == 201
+    fb_id = fb.json()["id"]
+
+    promoted = client.post(
+        f"/api/v1/projects/simmer-test/feedback/{fb_id}/promote",
+        json={"lane": "engineering", "tier": 1, "priority": 1, "dispatch_now": True},
+    )
+    assert promoted.status_code == 200
+    pdata = promoted.json()
+    assert pdata["feedback"]["status"] == "triaged"
+    assert pdata["feedback"]["linked_task_code"] == "E1"
+    assert pdata["task"]["code"] == "E1"
+    assert pdata["task"]["status"] == "approved"
+    assert pdata["action"]["dispatch_status"] == "queued"
+
+    # 4. Create another feedback -> ignore -> delete
+    fb2 = client.post(
+        "/api/v1/projects/simmer-test/feedback",
+        json={"category": "feature_request", "source": "manual", "content": "Spam feedback"},
+    )
+    fb2_id = fb2.json()["id"]
+    ign = client.patch(f"/api/v1/projects/simmer-test/feedback/{fb2_id}", json={"status": "ignored"})
+    assert ign.status_code == 200
+    assert ign.json()["status"] == "ignored"
+    del_fb = client.delete(f"/api/v1/projects/simmer-test/feedback/{fb2_id}")
+    assert del_fb.status_code == 204
+
+    # 5. One-click run on a pending task directly enqueues dispatch
+    t2 = client.post(
+        "/api/v1/projects/simmer-test/tasks",
+        json={"code": "E2", "lane": "engineering", "tier": 1, "priority": 2, "title": "Optimize onboarding"},
+    )
+    assert t2.status_code == 201
+    t2_id = t2.json()["id"]
+    run_res = client.post(f"/api/v1/projects/simmer-test/tasks/{t2_id}/run", json={"focus": "mobile first"})
+    assert run_res.status_code == 201
+    assert run_res.json()["dispatch_status"] == "queued"
+    assert run_res.json()["target_code"] == "E2"
+
+    # 6. Publish on channel -> automatically creates PublishedPost with UTM link
+    pub = client.post(
+        "/api/v1/projects/simmer-test/channels/linux_do/publish",
+        json={
+            "post_url": "https://linux.do/t/topic/88888",
+            "title": "Simmer 文火冷启动分享",
+            "event_note": "Linux.do 首发",
+            "track_days": 7,
+        },
+    )
+    assert pub.status_code == 200
+    posts = client.get("/api/v1/projects/simmer-test/posts").json()
+    assert len(posts) == 1
+    post = posts[0]
+    assert post["channel_key"] == "linux_do"
+    assert post["tracking_status"] == "active"
+    assert post["supports_auto_collect"] is True
+    assert "utm_source=linux_do" in post["utm_url"]
+    assert post["baseline_stars"] == 10
+
+    # 7. Bump stars to 18 and push a post snapshot with new_comments synced to feedback pool
+    client.post("/api/v1/projects/simmer-test/metrics", json={"stars": 18})
+    snap_res = client.post(
+        f"/api/v1/projects/simmer-test/posts/{post['id']}/snapshots",
+        json={
+            "is_alive": True,
+            "views": 1520,
+            "likes": 64,
+            "bookmarks": 31,
+            "comments": 12,
+            "clicks": 95,
+            "new_comments": ["希望支持导出 Markdown 周报"],
+            "sync_comments_to_feedback": True,
+        },
+    )
+    assert snap_res.status_code == 201
+    updated_post = snap_res.json()
+    assert updated_post["latest_views"] == 1520
+    assert updated_post["latest_likes"] == 64
+    assert updated_post["star_delta_7d"] == 8
+    assert updated_post["snapshots_count"] == 1
+
+    # Verify comment synced into feedback pool
+    fbs = client.get("/api/v1/projects/simmer-test/feedback?status=open").json()
+    assert any("导出 Markdown 周报" in x["content"] for x in fbs)
+
+    # 8. Archive & delete post
+    arch = client.patch(f"/api/v1/projects/simmer-test/posts/{post['id']}", json={"tracking_status": "archived"})
+    assert arch.status_code == 200
+    assert arch.json()["tracking_status"] == "archived"
+
+    # Health exposes scheduler info
+    health = client.get("/api/v1/health").json()
+    assert "scheduler" in health
+    assert health["scheduler"]["metric_interval_minutes"] >= 1
+
+
+

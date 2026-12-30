@@ -20,6 +20,7 @@ class ProjectCreate(BaseModel):
     phase: str = "seed-launch"
     autonomy_mode: str = "autonomous_first"
     facts_md: str = ""
+    tracking_config: dict[str, Any] = Field(default_factory=dict)
     seed_default_channels: bool = True
 
 
@@ -32,6 +33,7 @@ class ProjectUpdate(BaseModel):
     phase: str | None = None
     autonomy_mode: str | None = None
     facts_md: str | None = None
+    tracking_config: dict[str, Any] | None = None
     is_active: bool | None = None
     notify_enabled: bool | None = None
 
@@ -55,10 +57,13 @@ class ProjectSummary(OrmModel):
     latest_site_ok: bool | None = None
     pending_actions_count: int = 0
     ready_channels_count: int = 0
+    open_feedback_count: int = 0
+    active_posts_count: int = 0
 
 
 class ProjectDetail(ProjectSummary):
     facts_md: str
+    tracking_config: dict[str, Any] = Field(default_factory=dict)
 
 
 # --- Tasks ---
@@ -109,6 +114,10 @@ class TaskOut(OrmModel):
 
 
 # --- Channels ---
+class TaskRunIn(BaseModel):
+    focus: str = ""
+
+
 class ChannelCreate(BaseModel):
     channel_key: str = Field(..., min_length=1, max_length=64)
     label: str = Field(..., min_length=1, max_length=120)
@@ -130,8 +139,11 @@ class ChannelUpdate(BaseModel):
 
 
 class ChannelPublishIn(BaseModel):
-    post_url: str = Field(..., min_length=5, max_length=300)
+    post_url: str = Field(..., min_length=5, max_length=500)
+    title: str = ""
     event_note: str = ""
+    utm_url: str = ""
+    track_days: int = Field(default=7, ge=1, le=90)
 
 
 class ChannelOut(OrmModel):
@@ -236,6 +248,7 @@ class MetricCreateIn(BaseModel):
     site_ok: bool = True
     site_latency_ms: int = 0
     event_note: str = ""
+    extra_metrics: dict[str, Any] = Field(default_factory=dict)
 
 
 class MetricOut(OrmModel):
@@ -250,6 +263,7 @@ class MetricOut(OrmModel):
     site_ok: bool
     site_latency_ms: int
     event_note: str
+    extra_metrics: dict[str, Any] = Field(default_factory=dict)
 
 
 class FeedbackCreateIn(BaseModel):
@@ -260,8 +274,20 @@ class FeedbackCreateIn(BaseModel):
 
 
 class FeedbackUpdateIn(BaseModel):
-    status: str | None = None
-    category: str | None = None
+    status: str | None = Field(default=None, pattern=r"^(open|triaged|resolved|ignored)$")
+    category: str | None = Field(default=None, pattern=r"^(bug|conversion_blocker|feature_request|testimonial)$")
+    content: str | None = None
+    source_url: str | None = None
+    linked_task_code: str | None = None
+
+
+class FeedbackPromoteIn(BaseModel):
+    lane: str = Field(default="engineering", pattern=r"^(engineering|growth)$")
+    code: str = ""
+    title: str = ""
+    tier: int = Field(default=1, ge=1, le=3)
+    priority: int = Field(default=5, ge=1, le=999)
+    dispatch_now: bool = False
 
 
 class FeedbackOut(OrmModel):
@@ -272,7 +298,88 @@ class FeedbackOut(OrmModel):
     content: str
     source_url: str
     status: str
+    linked_task_code: str = ""
     created_at: datetime
+    updated_at: datetime | None = None
+
+
+# --- Published Posts & Content Tracking ---
+class PostCreateIn(BaseModel):
+    channel_key: str = Field(..., min_length=1, max_length=64)
+    title: str = ""
+    post_url: str = Field(..., min_length=5, max_length=500)
+    utm_url: str = ""
+    published_at: datetime | None = None
+    track_days: int = Field(default=7, ge=1, le=90)
+    notes: str = ""
+    update_channel: bool = True
+
+
+class PostUpdateIn(BaseModel):
+    title: str | None = None
+    post_url: str | None = None
+    utm_url: str | None = None
+    tracking_status: str | None = Field(default=None, pattern=r"^(active|paused|archived|deleted)$")
+    tracking_until: datetime | None = None
+    notes: str | None = None
+
+
+class PostSnapshotCreateIn(BaseModel):
+    is_alive: bool = True
+    views: int = Field(default=0, ge=0)
+    likes: int = Field(default=0, ge=0)
+    bookmarks: int = Field(default=0, ge=0)
+    comments: int = Field(default=0, ge=0)
+    shares: int = Field(default=0, ge=0)
+    clicks: int = Field(default=0, ge=0)
+    extra_data: dict[str, Any] = Field(default_factory=dict)
+    new_comments: list[str] = Field(default_factory=list)
+    sync_comments_to_feedback: bool = False
+
+
+class PostSnapshotOut(OrmModel):
+    id: int
+    post_id: int
+    recorded_at: datetime
+    is_alive: bool
+    views: int
+    likes: int
+    bookmarks: int
+    comments: int
+    shares: int
+    clicks: int
+    extra_data: dict[str, Any] = Field(default_factory=dict)
+
+
+class PostOut(OrmModel):
+    id: int
+    project_id: int
+    channel_key: str
+    channel_label: str = ""
+    title: str
+    post_url: str
+    utm_url: str
+    published_at: datetime
+    tracking_status: str
+    tracking_until: datetime | None = None
+    last_checked_at: datetime | None = None
+    is_alive: bool
+    latest_views: int
+    latest_likes: int
+    latest_bookmarks: int
+    latest_comments: int
+    latest_shares: int
+    latest_clicks: int
+    baseline_stars: int
+    star_delta_7d: int
+    notes: str
+    last_error: str
+    created_at: datetime
+    updated_at: datetime
+    age_hours: int = 0
+    remaining_track_days: int = 0
+    snapshots_count: int = 0
+    supports_auto_collect: bool = False
 
 
 class OpsImportIn(BaseModel):

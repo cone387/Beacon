@@ -13,6 +13,7 @@ from .api.router import public_router, router as api_router
 from .config import ROOT_DIR, settings
 from .database import init_db
 from .services.feishu_bridge import feishu_bridge
+from .services.scheduler import beacon_scheduler
 
 FRONTEND_DIST = ROOT_DIR / "frontend" / "dist"
 
@@ -21,13 +22,17 @@ FRONTEND_DIST = ROOT_DIR / "frontend" / "dist"
 async def lifespan(_app: FastAPI):
     init_db()
     feishu_bridge.start_background()
-    yield
+    beacon_scheduler.start_background()
+    try:
+        yield
+    finally:
+        beacon_scheduler.stop()
 
 
 app = FastAPI(
     title="Beacon",
     description="Multi-project autonomous growth & launch control plane",
-    version="0.2.0",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
