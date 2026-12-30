@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom'
-import { LogOut, Radio, User } from 'lucide-react'
+import { Bell, BellOff, LogOut, Radio, User } from 'lucide-react'
 import { api } from './api/client'
 import { LoginGate } from './components/LoginGate'
+import { NotificationSettingsModal } from './components/NotificationSettingsModal'
 import { ProjectDetailPage } from './pages/ProjectDetailPage'
 import { ProjectListPage } from './pages/ProjectListPage'
-import type { AuthState, HealthInfo } from './types'
+import type { AuthState, HealthInfo, NotificationSettings } from './types'
 
 export default function App() {
   const [auth, setAuth] = useState<AuthState | null>(null)
   const [health, setHealth] = useState<HealthInfo | null>(null)
+  const [notifySettings, setNotifySettings] = useState<NotificationSettings | null>(null)
+  const [showNotifyModal, setShowNotifyModal] = useState(false)
   const [toast, setToast] = useState('')
 
   const authError = new URLSearchParams(window.location.search).get('auth_error') || ''
@@ -21,8 +24,9 @@ export default function App() {
 
   const loadHealth = useCallback(async () => {
     try {
-      const h = await api.health()
+      const [h, ns] = await Promise.all([api.health(), api.getNotificationSettings().catch(() => null)])
       setHealth(h)
+      if (ns) setNotifySettings(ns)
     } catch {
       // ignore transient health failure
     }
@@ -91,6 +95,30 @@ export default function App() {
             </Link>
 
             <div className="flex items-center gap-2.5">
+              {(() => {
+                const enabledCount = notifySettings
+                  ? [notifySettings.feishu_enabled, notifySettings.bark_enabled, notifySettings.dingtalk_enabled].filter(Boolean).length
+                  : 3
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNotifyModal(true)
+                      api.getNotificationSettings().then(setNotifySettings).catch(() => undefined)
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                      enabledCount === 0
+                        ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                    title="管理飞书 / Bark / 钉钉通知开关"
+                  >
+                    {enabledCount === 0 ? <BellOff className="h-3.5 w-3.5" /> : <Bell className="h-3.5 w-3.5" />}
+                    <span className="hidden sm:inline">{enabledCount === 0 ? '通知已静音' : `通知 ${enabledCount}/3`}</span>
+                  </button>
+                )
+              })()}
+
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
                   health?.feishu_bridge.connected ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
@@ -135,6 +163,14 @@ export default function App() {
           <Route path="/projects/:slug" element={<ProjectDetailPage onToast={notifyToast} onGlobalChange={loadHealth} />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+
+        <NotificationSettingsModal
+          open={showNotifyModal}
+          settings={notifySettings}
+          onClose={() => setShowNotifyModal(false)}
+          onChange={setNotifySettings}
+          onToast={notifyToast}
+        />
       </div>
     </BrowserRouter>
   )

@@ -167,9 +167,13 @@ def _run_server_pr_merge(
         err_msg = str(exc)[:200]
 
     db = SessionLocal()
+    project_notify_enabled = True
     try:
         action = db.scalar(select(ApprovalAction).where(ApprovalAction.action_id == action_id))
         if action is not None:
+            proj = db.get(Project, action.project_id)
+            if proj is not None:
+                project_notify_enabled = bool(proj.notify_enabled)
             action.completed_at = datetime.now(timezone.utc)
             action.execution_url = pr_url
             if merged:
@@ -191,7 +195,8 @@ def _run_server_pr_merge(
     finally:
         db.close()
 
-    if merged:
-        send_reminders(f"[{project_slug}] PR #{pr_num} 已自动合并", "已按审批放行完成 squash merge。", pr_url)
-    else:
-        send_reminders(f"[{project_slug}] PR #{pr_num} 合并失败", err_msg or "未知错误", pr_url)
+    if project_notify_enabled:
+        if merged:
+            send_reminders(f"[{project_slug}] PR #{pr_num} 已自动合并", "已按审批放行完成 squash merge。", pr_url)
+        else:
+            send_reminders(f"[{project_slug}] PR #{pr_num} 合并失败", err_msg or "未知错误", pr_url)

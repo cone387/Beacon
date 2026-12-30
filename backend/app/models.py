@@ -25,6 +25,7 @@ class Project(Base):
     autonomy_mode: Mapped[str] = mapped_column(String(40), default="autonomous_first", nullable=False)
     facts_md: Mapped[str] = mapped_column(Text, default="", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    notify_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -143,3 +144,15 @@ class FeedbackEntry(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     project: Mapped["Project"] = relationship(back_populates="feedbacks")
+
+
+class NotificationSetting(Base):
+    __tablename__ = "notification_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    feishu_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    bark_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    dingtalk_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    notify_on_action_created: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    notify_on_action_completed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)

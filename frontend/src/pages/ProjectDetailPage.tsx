@@ -4,17 +4,21 @@ import {
   Activity,
   ArrowLeft,
   Bell,
+  BellOff,
   CheckCircle2,
   Clock,
+  Copy,
   ExternalLink,
   FileText,
   GitPullRequest,
   Globe,
   MessageSquare,
+  Play,
   Plus,
   RefreshCw,
   Send,
   Star,
+  X,
   Zap,
 } from 'lucide-react'
 import { api } from '../api/client'
@@ -23,6 +27,7 @@ import type {
   ApprovalAction,
   ChannelItem,
   FeedbackEntry,
+  ManualTriggerMode,
   MetricSnapshot,
   ProjectDetail,
   TaskItem,
@@ -87,6 +92,9 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
     content: '',
   })
   const [factsDraft, setFactsDraft] = useState('')
+  const [showRunModal, setShowRunModal] = useState(false)
+  const [runMode, setRunMode] = useState<ManualTriggerMode>('optimize_loop')
+  const [runFocus, setRunFocus] = useState('')
 
   const load = useCallback(async () => {
     if (!slug) return
@@ -235,6 +243,57 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
     }
   }
 
+  const handleToggleProjectNotify = async () => {
+    if (!project) return
+    setBusy(true)
+    try {
+      const updated = await api.updateProject(slug, { notify_enabled: !project.notify_enabled })
+      setProject(updated)
+      onToast(updated.notify_enabled ? `已开启 ${project.name} 通知` : `已静音 ${project.name} 通知`)
+    } catch (err) {
+      onToast(`切换失败: ${(err as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const buildOptimizeLoopPrompt = () => {
+    const repoHint = project?.local_path || project?.repo || slug
+    const focusLine = runFocus.trim() || '自动识别当前最高价值的转化漏斗 / 体验 / 稳定性优化点'
+    return [
+      `请对项目 ${project?.name || slug}（仓库：${repoHint}）执行一轮端到端的「诊断 → 选点 → 隔离分支实现 → 强验收 → 提 PR」优化闭环：`,
+      `- 优化焦点：${focusLine}`,
+      '- 自主级别：Tier 1 直接从主分支切 auto/<slug> 分支实现、跑通目录检查/构建/测试并提 PR；Tier 2 重大改动先出方案提案等待审批。',
+      '- 严禁直推主分支；完成后同步更新项目账本并汇报 PR 链接与验收结果。',
+    ].join('\n')
+  }
+
+  const handleCopyLoopPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(buildOptimizeLoopPrompt())
+      onToast('已复制项目优化 Loop Prompt，可直接粘贴到对话运行')
+    } catch {
+      onToast('复制失败，请检查浏览器剪贴板权限')
+    }
+  }
+
+  const handleTriggerRun = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      const act = await api.triggerProjectRun(slug, { mode: runMode, focus: runFocus.trim() })
+      setShowRunModal(false)
+      setRunFocus('')
+      await load()
+      setTab('approvals')
+      onToast(`已派发「${act.title}」，本机 Runner 将在 1 分钟内自动认领执行`)
+    } catch (err) {
+      onToast(`触发失败: ${(err as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const handleCreateFeedback = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!newFb.content.trim()) return
@@ -311,7 +370,21 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
             )}
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={handleToggleProjectNotify}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+              project.notify_enabled
+                ? 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                : 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100'
+            }`}
+            title="切换该项目的推送通知开关"
+          >
+            {project.notify_enabled ? <Bell className="h-3.5 w-3.5" /> : <BellOff className="h-3.5 w-3.5" />}
+            {project.notify_enabled ? '通知开启' : '已静音'}
+          </button>
           <button
             type="button"
             disabled={busy}
@@ -320,6 +393,15 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
           >
             <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
             采集指标
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setShowRunModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+          >
+            <Play className="h-3.5 w-3.5" />
+            立即运行
           </button>
           <button
             type="button"
@@ -754,6 +836,93 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               <button type="submit" disabled={busy} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white">
                 创建
               </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Manual Trigger & Copy Loop Prompt */}
+      {showRunModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm">
+          <form onSubmit={handleTriggerRun} className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">手动触发 · {project.name}</h2>
+                <p className="text-xs text-slate-500">提交后 1 分钟内由本机 Runner 自动认领并推回执</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRunModal(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  ['optimize_loop', '🚀 一键优化 Loop', '全链路盘点 → 选最高 ROI → 改代码提 PR'],
+                  ['build', '🛠 工程优化提 PR', '认领工程队列 Top 1 任务并提 PR'],
+                  ['pulse', '📡 每日脉冲 & 推广', '采指标、分诊反馈并推 1 个渠道'],
+                  ['review', '📊 战略复盘重排', '归因复盘并重排工程/推广优先级'],
+                ] as const
+              ).map(([modeKey, label, desc]) => (
+                <button
+                  key={modeKey}
+                  type="button"
+                  onClick={() => setRunMode(modeKey)}
+                  className={`rounded-xl border p-3 text-left transition ${
+                    runMode === modeKey
+                      ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500'
+                      : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="text-xs font-semibold text-slate-900">{label}</div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">{desc}</div>
+                </button>
+              ))}
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                自定义焦点 / 补充指令（可选，留空由 Agent 自主判断最高 ROI）
+              </label>
+              <textarea
+                rows={3}
+                placeholder="例如：优先排查官网转化漏斗 / 补齐 ARM64 Docker 构建 / 优先推进 Linux.do 渠道..."
+                value={runFocus}
+                onChange={(e) => setRunFocus(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleCopyLoopPrompt}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                复制 Loop Prompt
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowRunModal(false)}
+                  className="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  立即派发执行
+                </button>
+              </div>
             </div>
           </form>
         </div>

@@ -34,8 +34,12 @@ from ..schemas import (
     FeedbackCreateIn,
     FeedbackOut,
     FeedbackUpdateIn,
+    ManualTriggerIn,
     MetricCreateIn,
     MetricOut,
+    NotificationSettingsOut,
+    NotificationSettingsUpdate,
+    NotificationTestIn,
     OpsImportIn,
     ProjectCreate,
     ProjectDetail,
@@ -48,7 +52,13 @@ from ..schemas import (
 from ..services.action_executor import resolve_action_in_db
 from ..services.collector import collect_project_metrics
 from ..services.feishu_bridge import feishu_bridge
-from ..services.notifier import send_feishu_card, send_reminders
+from ..services.notifier import (
+    get_channel_readiness,
+    get_or_create_notification_settings,
+    send_feishu_card,
+    send_feishu_text,
+    send_reminders,
+)
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_auth)])
 public_router = APIRouter(prefix="/api/v1")
@@ -121,6 +131,7 @@ def _project_to_summary(db: Session, p: Project, include_facts: bool = False) ->
         phase=p.phase,
         autonomy_mode=p.autonomy_mode,
         is_active=p.is_active,
+        notify_enabled=p.notify_enabled,
         created_at=p.created_at,
         updated_at=p.updated_at,
         latest_stars=latest_metric.stars if latest_metric else 0,
@@ -402,7 +413,9 @@ def create_action(slug: str, payload: ActionCreateIn, db: Session = Depends(get_
 
     buttons_dicts = [b.model_dump() for b in payload.buttons]
     feishu_message_id = ""
-    if payload.send_feishu_card:
+    ns = get_or_create_notification_settings(db)
+    allow_notify = bool(proj.notify_enabled and ns.notify_on_action_created)
+    if payload.send_feishu_card and allow_notify:
         card_res = send_feishu_card(
             action_id=action_id,
             project_slug=proj.slug,
@@ -414,6 +427,7 @@ def create_action(slug: str, payload: ActionCreateIn, db: Session = Depends(get_
             detail=payload.detail,
             reference_url=payload.reference_url,
             buttons=buttons_dicts,
+            db=db,
         )
         feishu_message_id = str(card_res.get("message_id") or "")
         if payload.also_remind:
@@ -421,6 +435,7 @@ def create_action(slug: str, payload: ActionCreateIn, db: Session = Depends(get_
                 f"[{proj.name}] {payload.title}",
                 f"{(payload.summary or payload.title)[:110]}（请到飞书卡片或 Beacon 看板放行）",
                 payload.reference_url,
+                db=db,
             )
 
     action = ApprovalAction(
@@ -499,12 +514,103 @@ def complete_action(action_id: str, payload: ActionCompleteIn, db: Session = Dep
 
     if payload.notify:
         proj = db.get(Project, action.project_id)
-        prefix = f"[{proj.name}] " if proj else ""
-        icon = "✅ 执行完成" if payload.success else "❌ 执行失败"
-        body = payload.result or f"{action.title}（{action.choice_label or action.choice}）"
-        send_reminders(f"{prefix}{icon} · {action.title}", body[:180], payload.execution_url or action.reference_url)
+        ns = get_or_create_notification_settings(db)
+        if (proj is None or proj.notify_enabled) and ns.notify_on_action_completed:
+            prefix = f"[{proj.name}] " if proj else ""
+            icon = "✅ 执行完成" if payload.success else "❌ 执行失败"
+            body = payload.result or f"{action.title}（{action.choice_label or action.choice}）"
+            send_reminders(f"{prefix}{icon} · {action.title}", body[:180], payload.execution_url or action.reference_url, db=db)
 
     return _action_to_out(db, action)
+
+
+# --- Manual Trigger ---
+MANUAL_TRIGGER_META: dict[str, tuple[str, str]] = {
+    "pulse": ("手动触发 · 每日脉冲与自主推广", "采集 GitHub/官网指标、分诊反馈并推进 1 个高 ROI 推广渠道"),
+    "build": ("手动触发 · 工程优化提 PR", "从工程队列认领最高优先级授权任务，在独立分支实施验证并提 PR"),
+    "review": ("手动触发 · 战略复盘与队列重排", "复盘指标与反馈归因，重排工程与推广优先级并输出报告"),
+    "optimize_loop": ("手动触发 · 一键项目优化 Loop", "端到端盘点项目痛点、选定最高 ROI 优化点、隔离分支实现验收并提 PR"),
+}
+
+
+@router.post("/projects/{slug}/trigger", response_model=ActionOut, status_code=201)
+def trigger_manual_run(slug: str, payload: ManualTriggerIn, db: Session = Depends(get_db)):
+    """从 Web 看板一键派发本机 Agent 立即执行（1 分钟内由 beacon-action-dispatcher 认领）。"""
+    proj = _get_project_or_404(db, slug)
+    default_title, default_summary = MANUAL_TRIGGER_META[payload.mode]
+    now = datetime.now(timezone.utc)
+    action_id = f"{slug}-run-{payload.mode}-{int(now.timestamp())}"
+    if db.scalar(select(ApprovalAction).where(ApprovalAction.action_id == action_id)):
+        action_id = f"{action_id}-{now.microsecond}"
+
+    action = ApprovalAction(
+        action_id=action_id,
+        project_id=proj.id,
+        kind="manual_run",
+        target_code=payload.mode,
+        title=(payload.title or default_title).strip()[:240],
+        summary=default_summary,
+        detail=payload.focus.strip(),
+        reference_url=proj.homepage_url or (f"https://github.com/{proj.repo}" if proj.repo else ""),
+        buttons=[],
+        status="resolved",
+        choice=payload.mode,
+        choice_label=default_title,
+        resolved_via="web_ui",
+        resolved_at=now,
+        dispatch_status="queued",
+        execution_result="已从 Web 看板手动触发，等待本机 Runner 认领执行（1 分钟内）",
+    )
+    db.add(action)
+    db.commit()
+    db.refresh(action)
+    return _action_to_out(db, action)
+
+
+# --- Notification Settings ---
+def _notification_settings_out(db: Session) -> NotificationSettingsOut:
+    row = get_or_create_notification_settings(db)
+    ready = get_channel_readiness()
+    return NotificationSettingsOut(
+        feishu_enabled=bool(row.feishu_enabled),
+        bark_enabled=bool(row.bark_enabled),
+        dingtalk_enabled=bool(row.dingtalk_enabled),
+        notify_on_action_created=bool(row.notify_on_action_created),
+        notify_on_action_completed=bool(row.notify_on_action_completed),
+        feishu_configured=ready["feishu_configured"],
+        bark_configured=ready["bark_configured"],
+        dingtalk_configured=ready["dingtalk_configured"],
+        updated_at=row.updated_at,
+    )
+
+
+@router.get("/settings/notifications", response_model=NotificationSettingsOut)
+def get_notification_settings_api(db: Session = Depends(get_db)):
+    return _notification_settings_out(db)
+
+
+@router.patch("/settings/notifications", response_model=NotificationSettingsOut)
+def update_notification_settings_api(payload: NotificationSettingsUpdate, db: Session = Depends(get_db)):
+    row = get_or_create_notification_settings(db)
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(row, field, bool(value))
+    db.commit()
+    db.refresh(row)
+    return _notification_settings_out(db)
+
+
+@router.post("/settings/notifications/test")
+def test_notification_api(payload: NotificationTestIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    title = "[Beacon] 通知渠道连通性测试"
+    body = payload.message.strip() or "这是一条来自 Beacon 控制面的测试通知，收到即表示该渠道工作正常。"
+    results: list[dict[str, Any]] = []
+    if payload.channel in ("feishu", "all"):
+        results.append(send_feishu_text(title, body, db=db, ignore_toggle=(payload.channel == "feishu")))
+    if payload.channel in ("bark", "dingtalk", "all"):
+        sub = ["bark", "dingtalk"] if payload.channel == "all" else [payload.channel]
+        results.extend(send_reminders(title, body, channels=sub, db=db, ignore_toggle=(payload.channel != "all")))
+    ok = any(r.get("status") == "sent" for r in results)
+    return {"ok": ok, "results": results}
 
 
 @router.post("/actions/{action_id}/requeue", response_model=ActionOut)

@@ -5,7 +5,9 @@ import type {
   ChannelItem,
   FeedbackEntry,
   HealthInfo,
+  ManualTriggerMode,
   MetricSnapshot,
+  NotificationSettings,
   ProjectDetail,
   ProjectSummary,
   TaskItem,
@@ -121,4 +123,16 @@ export const api = {
   ) => request<FeedbackEntry>(`/api/v1/projects/${slug}/feedback`, { method: 'POST', body: JSON.stringify(body) }),
   updateFeedback: (slug: string, id: number, body: { status: string }) =>
     request<FeedbackEntry>(`/api/v1/projects/${slug}/feedback/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+
+  triggerProjectRun: (slug: string, body: { mode: ManualTriggerMode; focus?: string; title?: string }) =>
+    request<ApprovalAction>(`/api/v1/projects/${slug}/trigger`, { method: 'POST', body: JSON.stringify(body) }),
+
+  getNotificationSettings: () => request<NotificationSettings>('/api/v1/settings/notifications'),
+  updateNotificationSettings: (body: Partial<NotificationSettings>) =>
+    request<NotificationSettings>('/api/v1/settings/notifications', { method: 'PATCH', body: JSON.stringify(body) }),
+  testNotification: (body: { channel: 'feishu' | 'bark' | 'dingtalk' | 'all'; message?: string }) =>
+    request<{ ok: boolean; results: Array<{ channel: string; status: string; detail?: string }> }>(
+      '/api/v1/settings/notifications/test',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
 }

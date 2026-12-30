@@ -33,6 +33,7 @@ class ProjectUpdate(BaseModel):
     autonomy_mode: str | None = None
     facts_md: str | None = None
     is_active: bool | None = None
+    notify_enabled: bool | None = None
 
 
 class ProjectSummary(OrmModel):
@@ -46,6 +47,7 @@ class ProjectSummary(OrmModel):
     phase: str
     autonomy_mode: str
     is_active: bool
+    notify_enabled: bool = True
     created_at: datetime
     updated_at: datetime
     latest_stars: int = 0
@@ -159,7 +161,7 @@ class CardButton(BaseModel):
 
 class ActionCreateIn(BaseModel):
     action_id: str | None = None
-    kind: str = Field(..., pattern=r"^(approve_proposal|merge_pr|approve_growth|channel_handoff|submit_code|generic)$")
+    kind: str = Field(..., pattern=r"^(approve_proposal|merge_pr|approve_growth|channel_handoff|submit_code|manual_run|generic)$")
     target_code: str = ""
     title: str = Field(..., min_length=1, max_length=240)
     summary: str = ""
@@ -276,3 +278,35 @@ class FeedbackOut(OrmModel):
 class OpsImportIn(BaseModel):
     ops_dir: str = r"C:\codespace\bbtalk-ops"
     slug: str = "bbtalk"
+
+
+# --- Notification Settings ---
+class NotificationSettingsOut(BaseModel):
+    feishu_enabled: bool = True
+    bark_enabled: bool = True
+    dingtalk_enabled: bool = True
+    notify_on_action_created: bool = True
+    notify_on_action_completed: bool = True
+    feishu_configured: bool = False
+    bark_configured: bool = False
+    dingtalk_configured: bool = False
+    updated_at: datetime | None = None
+
+
+class NotificationSettingsUpdate(BaseModel):
+    feishu_enabled: bool | None = None
+    bark_enabled: bool | None = None
+    dingtalk_enabled: bool | None = None
+    notify_on_action_created: bool | None = None
+    notify_on_action_completed: bool | None = None
+
+
+class NotificationTestIn(BaseModel):
+    channel: str = Field(default="all", pattern=r"^(feishu|bark|dingtalk|all)$")
+    message: str = ""
+
+
+class ManualTriggerIn(BaseModel):
+    mode: str = Field(..., pattern=r"^(pulse|build|review|optimize_loop)$")
+    focus: str = ""
+    title: str = ""

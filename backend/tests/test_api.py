@@ -246,3 +246,63 @@ def test_action_dispatch_queue_lifecycle():
     assert [x["action_id"] for x in q2.json()] == ["handoff-bili-1"]
 
 
+def test_notification_toggles_and_manual_trigger():
+    client = _make_client()
+
+    # 1. Default notification settings are all enabled
+    s0 = client.get("/api/v1/settings/notifications")
+    assert s0.status_code == 200
+    data0 = s0.json()
+    assert data0["feishu_enabled"] is True
+    assert data0["bark_enabled"] is True
+    assert data0["dingtalk_enabled"] is True
+    assert data0["notify_on_action_created"] is True
+    assert data0["notify_on_action_completed"] is True
+
+    # 2. Disable dingtalk & feishu and verify persistence + test endpoint respects disabled on "all"
+    s1 = client.patch(
+        "/api/v1/settings/notifications",
+        json={"feishu_enabled": False, "dingtalk_enabled": False, "bark_enabled": False},
+    )
+    assert s1.status_code == 200
+    assert s1.json()["feishu_enabled"] is False
+    assert s1.json()["bark_enabled"] is False
+    assert s1.json()["dingtalk_enabled"] is False
+
+    test_all = client.post("/api/v1/settings/notifications/test", json={"channel": "all"})
+    assert test_all.status_code == 200
+    assert test_all.json()["ok"] is False
+    statuses = {r["channel"]: r["status"] for r in test_all.json()["results"]}
+    assert statuses == {"feishu": "disabled", "bark": "disabled", "dingtalk": "disabled"}
+
+    # 3. Project per-project notify_enabled toggle
+    p = client.post(
+        "/api/v1/projects",
+        json={"slug": "bbtalk", "name": "BBTalk", "repo": "cone387/BBTalk", "homepage_url": "https://bbtalk.space"},
+    )
+    assert p.status_code == 201
+    assert p.json()["notify_enabled"] is True
+
+    p_muted = client.patch("/api/v1/projects/bbtalk", json={"notify_enabled": False})
+    assert p_muted.status_code == 200
+    assert p_muted.json()["notify_enabled"] is False
+
+    # 4. Manual trigger enqueues manual_run directly in dispatch queue
+    trig = client.post(
+        "/api/v1/projects/bbtalk/trigger",
+        json={"mode": "optimize_loop", "focus": "优化官网转化漏斗与安装引导"},
+    )
+    assert trig.status_code == 201
+    body = trig.json()
+    assert body["kind"] == "manual_run"
+    assert body["status"] == "resolved"
+    assert body["dispatch_status"] == "queued"
+    assert body["choice"] == "optimize_loop"
+    assert body["detail"] == "优化官网转化漏斗与安装引导"
+
+    q = client.get("/api/v1/actions/dispatch-queue?project_slug=bbtalk")
+    assert q.status_code == 200
+    assert len(q.json()) == 1
+    assert q.json()[0]["action_id"] == body["action_id"]
+
+

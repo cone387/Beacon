@@ -35,6 +35,7 @@ export interface ProjectSummary {
   phase: string
   autonomy_mode: string
   is_active: boolean
+  notify_enabled: boolean
   created_at: string
   updated_at: string
   latest_stars: number
@@ -144,3 +145,17 @@ export interface FeedbackEntry {
   status: string
   created_at: string
 }
+
+export interface NotificationSettings {
+  feishu_enabled: boolean
+  bark_enabled: boolean
+  dingtalk_enabled: boolean
+  notify_on_action_created: boolean
+  notify_on_action_completed: boolean
+  feishu_configured: boolean
+  bark_configured: boolean
+  dingtalk_configured: boolean
+  updated_at: string | null
+}
+
+export type ManualTriggerMode = 'pulse' | 'build' | 'review' | 'optimize_loop'

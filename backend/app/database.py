@@ -44,12 +44,26 @@ def _ensure_action_dispatch_columns(target_engine) -> None:
                 conn.execute(text(f"ALTER TABLE approval_actions ADD COLUMN {col_name} {col_def}"))
 
 
+def _ensure_project_notify_column(target_engine) -> None:
+    """Idempotent lightweight migration for projects.notify_enabled column."""
+    inspector = inspect(target_engine)
+    if not inspector.has_table("projects"):
+        return
+    existing = {col["name"] for col in inspector.get_columns("projects")}
+    if "notify_enabled" in existing:
+        return
+    default_lit = "TRUE" if target_engine.dialect.name == "postgresql" else "1"
+    with target_engine.begin() as conn:
+        conn.execute(text(f"ALTER TABLE projects ADD COLUMN notify_enabled BOOLEAN NOT NULL DEFAULT {default_lit}"))
+
+
 def init_db(target_engine=None) -> None:
     from . import models  # noqa: F401
 
     eng = target_engine or engine
     Base.metadata.create_all(bind=eng)
     _ensure_action_dispatch_columns(eng)
+    _ensure_project_notify_column(eng)
 
 
 def get_db() -> Generator[Session, None, None]:
