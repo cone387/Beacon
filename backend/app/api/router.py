@@ -1674,20 +1674,30 @@ def update_experiment(slug: str, exp_id: int, payload: ExperimentUpdateIn, db: S
     if exp is None:
         raise HTTPException(status_code=404, detail="Experiment not found")
     updates = payload.model_dump(exclude_unset=True)
+    for str_field in ("title", "strategy_tag", "hypothesis", "execution_plan", "verdict_summary", "next_mutation", "target_metric"):
+        if str_field in updates and isinstance(updates[str_field], str):
+            updates[str_field] = updates[str_field].strip()
+    if "title" in updates and not updates["title"]:
+        raise HTTPException(status_code=422, detail="实验标题不能为空")
+    if "hypothesis" in updates and not updates["hypothesis"]:
+        raise HTTPException(status_code=422, detail="核心假设不能为空")
     if "status" in updates:
         new_status = updates["status"]
         if new_status != exp.status:
             if new_status != "cancelled":
                 raise HTTPException(
                     status_code=409,
-                    detail="请通过 /start、/evaluate 或 /mutate 推进实验状态，PATCH 仅允许取消实验",
+                    detail="请通过 /start、/evaluate 或 /mutate 推进实验状态，PATCH 仅允许取消/驳回实验",
                 )
             exp.completed_at = datetime.now(timezone.utc)
+    snap = latest_snapshot(db, proj.id)
+    if exp.status == "proposed" and "target_metric" in updates and updates["target_metric"] and updates["target_metric"] != exp.target_metric:
+        exp.baseline_value = extract_metric_value(snap, updates["target_metric"])
     for field, value in updates.items():
         setattr(exp, field, value)
     db.commit()
     db.refresh(exp)
-    return _experiment_to_out(exp, latest_snapshot(db, proj.id))
+    return _experiment_to_out(exp, snap)
 
 
 @router.delete("/projects/{slug}/experiments/{exp_id}", status_code=204)

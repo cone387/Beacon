@@ -30,6 +30,7 @@ logger = logging.getLogger("beacon.scheduler")
 
 MAX_AUTO_EVAL_DISPATCHES_PER_EXPERIMENT = 2
 EVAL_RETRY_COOLDOWN_HOURS = 6
+AUTO_PLAN_COOLDOWN_HOURS = 24
 
 
 class BeaconScheduler:
@@ -100,6 +101,7 @@ class BeaconScheduler:
                 eval_interval = timedelta(minutes=max(15, settings.beacon_experiment_eval_interval_minutes))
                 if self.last_experiment_eval_at is None or (now - self.last_experiment_eval_at) >= eval_interval:
                     self.run_experiment_eval_tick()
+                    self.run_auto_plan_tick()
                     self.last_experiment_eval_at = datetime.now(timezone.utc)
 
                 self.last_error = ""
@@ -269,6 +271,74 @@ class BeaconScheduler:
                     db.commit()
                 except Exception as exc:
                     logger.warning("Experiment eval tick failed for %s: %s", exp.code, exc)
+                    db.rollback()
+        finally:
+            db.close()
+        return triggered
+
+    def run_auto_plan_tick(self) -> int:
+        """空池自动规划：若活跃项目既无进行中实验、也无待审核草案，自动派发 Strategist 规划 2~3 条待审核实验草案（24h 冷却防刷屏）。"""
+        db = SessionLocal()
+        triggered = 0
+        now = datetime.now(timezone.utc)
+        cooldown_cutoff = now - timedelta(hours=AUTO_PLAN_COOLDOWN_HOURS)
+        try:
+            projects = db.scalars(select(Project).where(Project.is_active.is_(True))).all()
+            for proj in projects:
+                try:
+                    has_open_exp = db.scalar(
+                        select(GrowthExperiment.id).where(
+                            GrowthExperiment.project_id == proj.id,
+                            GrowthExperiment.status.in_(["proposed", "running", "evaluating"]),
+                        )
+                    )
+                    if has_open_exp is not None:
+                        continue
+
+                    has_inflight = db.scalar(
+                        select(ApprovalAction.id).where(
+                            ApprovalAction.project_id == proj.id,
+                            ApprovalAction.choice == "agent:strategist",
+                            ApprovalAction.dispatch_status.in_(["queued", "running"]),
+                        )
+                    )
+                    if has_inflight is not None:
+                        continue
+
+                    recent_auto_plan = db.scalar(
+                        select(ApprovalAction.id).where(
+                            ApprovalAction.project_id == proj.id,
+                            ApprovalAction.choice == "agent:strategist",
+                            ApprovalAction.target_code == "AUTO-PLAN",
+                            ApprovalAction.resolved_via == "scheduler",
+                            ApprovalAction.created_at >= cooldown_cutoff,
+                        )
+                    )
+                    if recent_auto_plan is not None:
+                        continue
+
+                    focus = (
+                        f"项目 {proj.name} 当前实验池为空（无运行中实验、无待审核草案）。\n"
+                        "请先调用 /collect 与 GET /agent-context 结合最新一手业务指标、facts.md、有效打法与避坑库，\n"
+                        "自动规划 2~3 条差异化增长实验草案（务必设 start_now=false, dispatch_agent=false 留作待用户审核修改状态），\n"
+                        "涵盖不同策略流派（如内容差异化切口 + 漏斗转化优化），不要私自启动，规划完成后汇报给用户审核放行。"
+                    )
+                    try:
+                        dispatch_agent_action(
+                            db,
+                            proj,
+                            role="strategist",
+                            focus=focus,
+                            experiment_code="AUTO-PLAN",
+                            title=f"自动规划新一轮增长实验草案 · {proj.name}",
+                            resolved_via="scheduler",
+                        )
+                        triggered += 1
+                    except RateLimitError as rate_exc:
+                        logger.warning("Skipped auto-plan strategist for %s: %s", proj.slug, rate_exc)
+                    db.commit()
+                except Exception as exc:
+                    logger.warning("Auto-plan tick failed for %s: %s", proj.slug, exc)
                     db.rollback()
         finally:
             db.close()

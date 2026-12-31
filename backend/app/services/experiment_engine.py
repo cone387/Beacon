@@ -349,6 +349,7 @@ def diagnose_bottlenecks(
     posts: list[PublishedPost],
     open_feedback_count: int,
     running_experiments: list[GrowthExperiment],
+    proposed_count: int = 0,
 ) -> list[dict[str, str]]:
     """基于一手业务指标与近期发帖状态自动诊断当前漏斗最大卡点，供 Analyst & Strategist 决策。"""
     signals: list[dict[str, str]] = []
@@ -417,13 +418,22 @@ def diagnose_bottlenecks(
             }
         )
     if len(running_experiments) == 0:
-        signals.append(
-            {
-                "severity": "medium",
-                "recommended_role": "strategist",
-                "signal": "当前没有运行中的增长实验，系统处于停滞状态，请由策略官设计新一轮对比实验。",
-            }
-        )
+        if proposed_count > 0:
+            signals.append(
+                {
+                    "severity": "medium",
+                    "recommended_role": "strategist",
+                    "signal": f"已有 {proposed_count} 条 AI 规划的策略草案待你审核，可直接微调后批准启动。",
+                }
+            )
+        else:
+            signals.append(
+                {
+                    "severity": "medium",
+                    "recommended_role": "strategist",
+                    "signal": "当前实验池为空，系统将自动派发策略官规划新一轮待审核实验草案。",
+                }
+            )
     return signals
 
 
@@ -456,7 +466,8 @@ def build_agent_context(db: Session, project: Project) -> dict[str, Any]:
     channels = db.scalars(select(ChannelState).where(ChannelState.project_id == project.id)).all()
 
     running_exps = [e for e in exps if e.status in ("running", "evaluating")]
-    bottlenecks = diagnose_bottlenecks(snap, list(posts), len(open_fbs), running_exps)
+    proposed_count = sum(1 for e in exps if e.status == "proposed")
+    bottlenecks = diagnose_bottlenecks(snap, list(posts), len(open_fbs), running_exps, proposed_count=proposed_count)
 
     return {
         "project": {

@@ -306,6 +306,27 @@ export const api = {
       dispatch_agent?: boolean
     },
   ) => request<GrowthExperiment>(`/api/v1/projects/${slug}/experiments`, { method: 'POST', body: JSON.stringify(body) }),
+  updateExperiment: (
+    slug: string,
+    expId: number,
+    body: {
+      title?: string
+      agent_role?: AgentRole
+      strategy_tag?: string
+      hypothesis?: string
+      execution_plan?: string
+      target_metric?: string
+      target_value?: number
+      observation_days?: number
+      status?: 'cancelled'
+      verdict_summary?: string
+      next_mutation?: string
+    },
+  ) =>
+    request<GrowthExperiment>(`/api/v1/projects/${slug}/experiments/${expId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   deleteExperiment: (slug: string, expId: number) =>
     request<void>(`/api/v1/projects/${slug}/experiments/${expId}`, { method: 'DELETE' }),
   startExperiment: (slug: string, expId: number, body?: { dispatch_agent?: boolean; focus?: string }) =>

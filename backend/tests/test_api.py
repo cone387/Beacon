@@ -971,6 +971,116 @@ def test_round3_security_traversal_eval_cap_and_state_guards(monkeypatch, tmp_pa
     assert cf_adapter_fail["extra_metrics"].get("biz_注册工作空间") == 25
 
 
+def test_auto_plan_empty_pool_and_proposal_review_edit_reject(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.database import Base
+    from app.models import ApprovalAction, GrowthExperiment, MetricSnapshot, Project
+    from app.services import scheduler as sched_mod
+
+    # 1. Auto-plan tick dispatches Strategist once when experiment pool is empty, respects 24h cooldown, skips non-empty
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool, future=True)
+    Base.metadata.create_all(bind=eng)
+    TestSess = sessionmaker(bind=eng, autoflush=False, autocommit=False, expire_on_commit=False)
+    monkeypatch.setattr(sched_mod, "SessionLocal", TestSess)
+
+    with TestSess() as db:
+        proj = Project(slug="auto-proj", name="AutoProj", repo="cone387/AutoProj", is_active=True)
+        db.add(proj)
+        db.flush()
+        db.add(MetricSnapshot(project_id=proj.id, registered_users=4, wau=2))
+        db.commit()
+
+    scheduler = sched_mod.BeaconScheduler()
+    assert scheduler.run_auto_plan_tick() == 1
+    # Mark action done -> still blocked by 24h cooldown
+    with TestSess() as db:
+        a = db.query(ApprovalAction).filter(ApprovalAction.target_code == "AUTO-PLAN").one()
+        assert a.choice == "agent:strategist"
+        assert a.resolved_via == "scheduler"
+        a.dispatch_status = "done"
+        db.commit()
+    assert scheduler.run_auto_plan_tick() == 0
+
+    # If a proposed experiment exists -> auto-plan must skip even without cooldown
+    with TestSess() as db:
+        proj = db.query(Project).filter(Project.slug == "auto-proj").one()
+        db.query(ApprovalAction).delete()
+        db.add(
+            GrowthExperiment(
+                project_id=proj.id,
+                code="EXP-1",
+                title="AI Draft",
+                agent_role="content",
+                strategy_tag="hook_a",
+                hypothesis="Test hook A",
+                target_metric="registered_users",
+                baseline_value=4.0,
+                target_value=10.0,
+                observation_days=7,
+                status="proposed",
+            )
+        )
+        db.commit()
+    assert scheduler.run_auto_plan_tick() == 0
+
+    # 2. Human review flow via API: edit proposed experiment, switch target_metric refreshes baseline, reject with reason
+    client = _make_client()
+    client.post("/api/v1/projects", json={"slug": "rev-proj", "name": "RevProj", "repo": "cone387/RevProj"})
+    client.post("/api/v1/projects/rev-proj/metrics", json={"registered_users": 4, "wau": 2, "stars": 12})
+    created = client.post(
+        "/api/v1/projects/rev-proj/experiments",
+        json={
+            "title": "AI 规划草案",
+            "agent_role": "content",
+            "strategy_tag": "angle_a",
+            "hypothesis": "原始假设",
+            "execution_plan": "原始方案",
+            "target_metric": "registered_users",
+            "target_value": 10,
+            "observation_days": 7,
+            "start_now": False,
+        },
+    )
+    assert created.status_code == 201
+    exp = created.json()
+    assert exp["status"] == "proposed"
+    assert exp["baseline_value"] == 4.0
+
+    # Edit draft + switch target_metric to wau -> baseline auto-refreshes to 2.0
+    edited = client.patch(
+        f"/api/v1/projects/rev-proj/experiments/{exp['id']}",
+        json={
+            "title": "修改后的方案标题",
+            "execution_plan": "改发即刻与小红书双切口",
+            "target_metric": "wau",
+            "target_value": 6,
+            "observation_days": 5,
+        },
+    )
+    assert edited.status_code == 200
+    assert edited.json()["title"] == "修改后的方案标题"
+    assert edited.json()["baseline_value"] == 2.0
+    assert edited.json()["target_value"] == 6.0
+
+    # Blank title rejected with 422
+    blank = client.patch(f"/api/v1/projects/rev-proj/experiments/{exp['id']}", json={"title": "   "})
+    assert blank.status_code == 422
+
+    # Reject proposal with reason -> status becomes cancelled & verdict_summary preserved in agent-context
+    rejected = client.patch(
+        f"/api/v1/projects/rev-proj/experiments/{exp['id']}",
+        json={"status": "cancelled", "verdict_summary": "暂不做此渠道，优先聚焦即刻"},
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "cancelled"
+    assert "聚焦即刻" in rejected.json()["verdict_summary"]
+    ctx = client.get("/api/v1/projects/rev-proj/agent-context").json()
+    assert any(e["status"] == "cancelled" and "聚焦即刻" in e["verdict_summary"] for e in ctx["experiments"])
+
+
 
 
 

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   BarChart3,
@@ -9,6 +9,7 @@ import {
   GitBranch,
   Lightbulb,
   MessageCircle,
+  Pencil,
   Play,
   Plus,
   Send,
@@ -16,6 +17,7 @@ import {
   Sparkles,
   Trash2,
   Wrench,
+  XCircle,
 } from 'lucide-react'
 import { api } from '../api/client'
 import { ModalFrame } from './ModalFrame'
@@ -83,10 +85,52 @@ export function ExperimentsPanel({
   onReload,
   onToast,
 }: Props) {
-  const [expFilter, setExpFilter] = useState<ExpFilter>('active')
+  const activeExps = experiments.filter((e) => e.status === 'running' || e.status === 'evaluating')
+  const proposedExps = experiments.filter((e) => e.status === 'proposed')
+  const finishedExps = experiments.filter((e) => ['won', 'lost', 'mutated', 'cancelled'].includes(e.status))
+
+  const userPickedFilterRef = useRef(false)
+  const [expFilter, setExpFilter] = useState<ExpFilter>(() =>
+    proposedExps.length > 0 && activeExps.length === 0 ? 'proposed' : 'active',
+  )
   const [memTab, setMemTab] = useState<StrategyMemoryType>('winning_playbook')
 
+  useEffect(() => {
+    if (userPickedFilterRef.current) return
+    if (proposedExps.length > 0 && activeExps.length === 0) {
+      setExpFilter('proposed')
+    } else if (activeExps.length > 0) {
+      setExpFilter('active')
+    }
+  }, [proposedExps.length, activeExps.length])
+
   const defaultTargetStr = String(Math.max(5, Math.ceil(currentNorthStarValue) + 5))
+
+  // Edit Proposed Experiment Modal
+  const [editTarget, setEditTarget] = useState<GrowthExperiment | null>(null)
+  const [editForm, setEditForm] = useState<{
+    title: string
+    agent_role: AgentRole
+    strategy_tag: string
+    hypothesis: string
+    execution_plan: string
+    target_metric: string
+    target_value: string
+    observation_days: string
+  }>({
+    title: '',
+    agent_role: 'content',
+    strategy_tag: '',
+    hypothesis: '',
+    execution_plan: '',
+    target_metric: northStarMetric || 'registered_users',
+    target_value: defaultTargetStr,
+    observation_days: '7',
+  })
+
+  // Reject Proposed Experiment Modal
+  const [rejectTarget, setRejectTarget] = useState<GrowthExperiment | null>(null)
+  const [rejectReason, setRejectReason] = useState('')
 
   // Create Experiment Modal
   const [showNewExp, setShowNewExp] = useState(false)
@@ -153,12 +197,98 @@ export function ExperimentsPanel({
     evidence: '',
   })
 
-  const activeExps = experiments.filter((e) => e.status === 'running' || e.status === 'evaluating')
-  const proposedExps = experiments.filter((e) => e.status === 'proposed')
-  const finishedExps = experiments.filter((e) => ['won', 'lost', 'mutated', 'cancelled'].includes(e.status))
   const visibleExps = expFilter === 'active' ? activeExps : expFilter === 'proposed' ? proposedExps : finishedExps
 
   const visibleMemories = memories.filter((m) => m.memory_type === memTab)
+
+  const handleAutoPlan = async () => {
+    setBusy(true)
+    try {
+      await api.dispatchAgent(slug, {
+        role: 'strategist',
+        experiment_code: 'AUTO-PLAN',
+        title: '自动规划新一轮增长实验草案',
+        focus:
+          '请基于最新一手指标、facts.md、有效打法、避坑库与已驳回记录，自动规划 2~3 条差异化增长实验草案（start_now=false 留作待我审核修改），完成后通知我审阅放行。',
+      })
+      await onReload()
+      onToast('已派发「策略与实验官」自动规划草案，生成后将出现在「待你审核」列表并推送通知')
+    } catch (err) {
+      onToast(`派发失败: ${(err as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const openEditModal = (exp: GrowthExperiment) => {
+    setEditTarget(exp)
+    setEditForm({
+      title: exp.title,
+      agent_role: exp.agent_role,
+      strategy_tag: exp.strategy_tag || '',
+      hypothesis: exp.hypothesis,
+      execution_plan: exp.execution_plan || '',
+      target_metric: exp.target_metric || 'registered_users',
+      target_value: String(exp.target_value),
+      observation_days: String(exp.observation_days || 7),
+    })
+  }
+
+  const handleSaveEdit = async (andStart: boolean) => {
+    if (!editTarget) return
+    if (!editForm.title.trim() || !editForm.hypothesis.trim()) {
+      onToast('实验标题与核心假设不能为空')
+      return
+    }
+    setBusy(true)
+    try {
+      const parsedTarget = Number(editForm.target_value)
+      const parsedDays = Math.max(1, Math.min(90, Number(editForm.observation_days) || 7))
+      await api.updateExperiment(slug, editTarget.id, {
+        title: editForm.title.trim(),
+        agent_role: editForm.agent_role,
+        strategy_tag: editForm.strategy_tag.trim() || '核心切口',
+        hypothesis: editForm.hypothesis.trim(),
+        execution_plan: editForm.execution_plan.trim(),
+        target_metric: editForm.target_metric,
+        target_value: Number.isFinite(parsedTarget) && parsedTarget > 0 ? parsedTarget : editTarget.target_value,
+        observation_days: parsedDays,
+      })
+      if (andStart && editTarget.status === 'proposed') {
+        await api.startExperiment(slug, editTarget.id, { dispatch_agent: true })
+        onToast(`已保存修改并批准启动 ${editTarget.code}，已派发给「${formatAgentRole(editForm.agent_role)}」`)
+      } else {
+        onToast(`已保存对 ${editTarget.code} 的修改`)
+      }
+      setEditTarget(null)
+      await onReload()
+    } catch (err) {
+      onToast(`保存失败: ${(err as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleRejectExp = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!rejectTarget) return
+    setBusy(true)
+    try {
+      await api.updateExperiment(slug, rejectTarget.id, {
+        status: 'cancelled',
+        verdict_summary: rejectReason.trim() || '用户审核驳回该方向',
+      })
+      const code = rejectTarget.code
+      setRejectTarget(null)
+      setRejectReason('')
+      await onReload()
+      onToast(`已驳回 ${code}，策略官后续规划将自动避开该方向`)
+    } catch (err) {
+      onToast(`驳回失败: ${(err as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const handleDispatchRole = async (role: AgentRole, focus = '') => {
     setBusy(true)
@@ -431,22 +561,30 @@ export function ExperimentsPanel({
       <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
-              <FlaskConical className="h-4 w-4 text-indigo-600" />
-              增长实验池
-            </h2>
+            <div>
+              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                <FlaskConical className="h-4 w-4 text-indigo-600" />
+                增长实验池（AI 自动规划 · 你审核修改后放行）
+              </h2>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                实验池为空时系统会自动派发策略官生成待审核草案，你可直接修改切口/目标值后批准启动，无需从零手写
+              </p>
+            </div>
             <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs">
               {(
                 [
+                  ['proposed', `待你审核 (${proposedExps.length})`],
                   ['active', `进行中 (${activeExps.length})`],
-                  ['proposed', `提案 (${proposedExps.length})`],
                   ['finished', `已结案 (${finishedExps.length})`],
                 ] as [ExpFilter, string][]
               ).map(([k, label]) => (
                 <button
                   key={k}
                   type="button"
-                  onClick={() => setExpFilter(k)}
+                  onClick={() => {
+                    userPickedFilterRef.current = true
+                    setExpFilter(k)
+                  }}
                   className={`rounded-md px-2.5 py-1 font-medium transition ${
                     expFilter === k ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
                   }`}
@@ -456,18 +594,46 @@ export function ExperimentsPanel({
               ))}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={openNewExpModal}
-            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
-          >
-            <Plus className="h-3.5 w-3.5" /> 新建增长实验
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleAutoPlan}
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              <Compass className="h-3.5 w-3.5" /> 让策略官自动规划
+            </button>
+            <button
+              type="button"
+              onClick={openNewExpModal}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Plus className="h-3.5 w-3.5" /> 手动补充
+            </button>
+          </div>
         </div>
+
+        {expFilter !== 'proposed' && proposedExps.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-900">
+            <span>策略官已为你准备好 {proposedExps.length} 条待审核增长实验方案，可修改微调后一键批准启动。</span>
+            <button
+              type="button"
+              onClick={() => {
+                userPickedFilterRef.current = true
+                setExpFilter('proposed')
+              }}
+              className="rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700"
+            >
+              去审核修改
+            </button>
+          </div>
+        )}
 
         {visibleExps.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-400">
-            当前分组暂无实验。点击「新建增长实验」或派发「策略与实验官」自动基于指标短板立项。
+            {expFilter === 'proposed'
+              ? '当前没有待审核草案。实验池为空时系统会自动派发策略官规划，你也可以点右上角「让策略官自动规划」立即生成。'
+              : '当前分组暂无实验。前往「待你审核」批准 AI 规划的方案，或点击右上角「让策略官自动规划」。'}
           </div>
         ) : (
           <div className="grid gap-3 md:grid-cols-2">
@@ -569,14 +735,35 @@ export function ExperimentsPanel({
                     <span className="text-slate-400">观察窗口 {exp.observation_days} 天</span>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {exp.status === 'proposed' && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleStartExp(exp)}
-                          className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-700"
-                        >
-                          <Play className="h-3 w-3" /> 启动并派发
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleStartExp(exp)}
+                            className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                          >
+                            <Play className="h-3 w-3" /> 批准并启动
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => openEditModal(exp)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            <Pencil className="h-3 w-3" /> 修改方案
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setRejectTarget(exp)
+                              setRejectReason('')
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                          >
+                            <XCircle className="h-3 w-3" /> 驳回
+                          </button>
+                        </>
                       )}
                       {(exp.status === 'running' || exp.status === 'evaluating') && (
                         <button
@@ -699,6 +886,163 @@ export function ExperimentsPanel({
           </div>
         )}
       </div>
+
+      {/* Modal: Edit Proposed Experiment */}
+      {editTarget && (
+        <ModalFrame
+          title={`审核修改方案 · ${editTarget.code}`}
+          subtitle="直接微调策略切口、具体打法、目标指标或观察天数，保存后可立即批准启动"
+          maxWidthClass="max-w-lg"
+          onClose={() => setEditTarget(null)}
+        >
+          <div className="space-y-3">
+            <label className="block text-xs text-slate-600">
+              <span className="mb-1 block">实验名称</span>
+              <input
+                required
+                value={editForm.title}
+                onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block text-xs text-slate-600">
+                <span className="mb-1 block">负责角色</span>
+                <select
+                  value={editForm.agent_role}
+                  onChange={(e) => setEditForm({ ...editForm, agent_role: e.target.value as AgentRole })}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
+                >
+                  <option value="content">多策略内容分发</option>
+                  <option value="cro">漏斗工程优化</option>
+                  <option value="strategist">策略与实验官</option>
+                  <option value="community">互动与口碑运营</option>
+                  <option value="analyst">指标与归因分析</option>
+                </select>
+              </label>
+              <label className="block text-xs text-slate-600">
+                <span className="mb-1 block">策略流派</span>
+                <input
+                  value={editForm.strategy_tag}
+                  onChange={(e) => setEditForm({ ...editForm, strategy_tag: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
+                />
+              </label>
+            </div>
+            <label className="block text-xs text-slate-600">
+              <span className="mb-1 block">核心假设</span>
+              <textarea
+                required
+                rows={2}
+                value={editForm.hypothesis}
+                onChange={(e) => setEditForm({ ...editForm, hypothesis: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
+              />
+            </label>
+            <label className="block text-xs text-slate-600">
+              <span className="mb-1 block">具体执行方案</span>
+              <textarea
+                rows={3}
+                value={editForm.execution_plan}
+                onChange={(e) => setEditForm({ ...editForm, execution_plan: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
+              />
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              <label className="block text-xs text-slate-600">
+                <span className="mb-1 block">绑定指标</span>
+                <select
+                  value={editForm.target_metric}
+                  onChange={(e) => setEditForm({ ...editForm, target_metric: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-base sm:text-sm"
+                >
+                  <option value="registered_users">总注册用户</option>
+                  <option value="new_users_7d">7日新增注册</option>
+                  <option value="wau">7日活跃</option>
+                  <option value="activated_users">已激活用户</option>
+                  <option value="paid_users">付费用户</option>
+                  <option value="stars">GitHub Stars</option>
+                </select>
+              </label>
+              <label className="block text-xs text-slate-600">
+                <span className="mb-1 block">目标值</span>
+                <input
+                  type="number"
+                  step="any"
+                  min={1}
+                  value={editForm.target_value}
+                  onChange={(e) => setEditForm({ ...editForm, target_value: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-base sm:text-sm"
+                />
+              </label>
+              <label className="block text-xs text-slate-600">
+                <span className="mb-1 block">观察天数</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={90}
+                  value={editForm.observation_days}
+                  onChange={(e) => setEditForm({ ...editForm, observation_days: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-base sm:text-sm"
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditTarget(null)} className="rounded-lg border px-3.5 py-2 text-sm">
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleSaveEdit(false)}
+                className="rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+              >
+                仅保存修改
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleSaveEdit(true)}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                保存并批准启动
+              </button>
+            </div>
+          </div>
+        </ModalFrame>
+      )}
+
+      {/* Modal: Reject Proposed Experiment */}
+      {rejectTarget && (
+        <ModalFrame
+          title={`驳回方案 · ${rejectTarget.code}`}
+          subtitle="留一句驳回原因，策略官后续自动规划将自动避开此类方向"
+          onClose={() => setRejectTarget(null)}
+        >
+          <form onSubmit={handleRejectExp} className="space-y-3">
+            <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-700">{rejectTarget.title}</div>
+            <textarea
+              rows={2}
+              placeholder="驳回原因（可选，如：当前先不做付费推广 / 换个更接地气的平台）"
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
+            />
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setRejectTarget(null)} className="rounded-lg border px-4 py-2 text-sm">
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                确认驳回
+              </button>
+            </div>
+          </form>
+        </ModalFrame>
+      )}
 
       {/* Modal: New Experiment */}
       {showNewExp && (

@@ -62,13 +62,13 @@ export const AGENT_ROLE_LABEL: Record<string, string> = {
 }
 
 export const EXPERIMENT_STATUS_LABEL: Record<string, string> = {
-  proposed: '提案待启动',
+  proposed: '待审核',
   running: '实验进行中',
   evaluating: '已到期待裁决',
   won: '已验证有效',
   lost: '未达目标',
   mutated: '已变异迭代',
-  cancelled: '已取消',
+  cancelled: '已驳回/取消',
 }
 
 export const METRIC_KEY_LABEL: Record<string, string> = {
