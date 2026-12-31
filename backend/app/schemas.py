@@ -70,6 +70,7 @@ class ProjectSummary(OrmModel):
     open_feedback_count: int = 0
     active_posts_count: int = 0
     running_experiments_count: int = 0
+    proposed_experiments_count: int = 0
     playbook_count: int = 0
 
 

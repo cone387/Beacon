@@ -75,6 +75,7 @@ export interface ProjectSummary {
   open_feedback_count: number
   active_posts_count: number
   running_experiments_count: number
+  proposed_experiments_count: number
   playbook_count: number
 }
 

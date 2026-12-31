@@ -188,6 +188,14 @@ def _project_to_summary(db: Session, p: Project, include_facts: bool = False) ->
             )
         ).all()
     )
+    proposed_experiments_count = len(
+        db.scalars(
+            select(GrowthExperiment.id).where(
+                GrowthExperiment.project_id == p.id,
+                GrowthExperiment.status == "proposed",
+            )
+        ).all()
+    )
     playbook_count = len(
         db.scalars(
             select(StrategyMemory.id).where(
@@ -227,6 +235,7 @@ def _project_to_summary(db: Session, p: Project, include_facts: bool = False) ->
         open_feedback_count=open_feedback_count,
         active_posts_count=active_posts_count,
         running_experiments_count=running_experiments_count,
+        proposed_experiments_count=proposed_experiments_count,
         playbook_count=playbook_count,
     )
     if include_facts:

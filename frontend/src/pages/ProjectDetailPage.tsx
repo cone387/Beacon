@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
   Activity,
   Archive,
@@ -111,6 +111,9 @@ interface Props {
 
 export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
   const { slug = '' } = useParams<{ slug: string }>()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const initialTab = (searchParams.get('tab') as TabKey | null) || 'board'
+  const validTabs: TabKey[] = ['board', 'experiments', 'posts', 'approvals', 'channels', 'feedback', 'facts']
   const [project, setProject] = useState<ProjectDetail | null>(null)
   const [tasks, setTasks] = useState<TaskItem[]>([])
   const [channels, setChannels] = useState<ChannelItem[]>([])
@@ -121,7 +124,20 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
   const [experiments, setExperiments] = useState<GrowthExperiment[]>([])
   const [memories, setMemories] = useState<StrategyMemory[]>([])
   const [bottlenecks, setBottlenecks] = useState<AgentBottleneck[]>([])
-  const [tab, setTab] = useState<TabKey>('board')
+  const [tab, setTabState] = useState<TabKey>(validTabs.includes(initialTab) ? initialTab : 'board')
+  const setTab = (next: TabKey) => {
+    setTabState(next)
+    setSearchParams(next === 'board' ? {} : { tab: next }, { replace: true })
+  }
+  useEffect(() => {
+    const t = searchParams.get('tab') as TabKey | null
+    if (t && validTabs.includes(t)) {
+      setTabState(t)
+    } else if (!t) {
+      setTabState('board')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug, searchParams])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
 
@@ -956,18 +972,26 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
             )}
           </div>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+        <button
+          type="button"
+          onClick={() => setTab('experiments')}
+          className="rounded-xl border border-slate-200 bg-white p-3.5 text-left transition hover:border-indigo-300"
+        >
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>运行中实验</span>
+            <span>增长实验</span>
             <FlaskConical className="h-3.5 w-3.5 text-indigo-600" />
           </div>
           <div className="mt-1.5 flex items-baseline gap-1.5">
             <span className="text-2xl font-bold">{project.running_experiments_count}</span>
-            {project.playbook_count > 0 && (
+            {experiments.filter((e) => e.status === 'proposed').length > 0 ? (
+              <span className="text-xs font-medium text-indigo-600">
+                {experiments.filter((e) => e.status === 'proposed').length} 待审核
+              </span>
+            ) : project.playbook_count > 0 ? (
               <span className="text-xs text-slate-400">{project.playbook_count} 策略</span>
-            )}
+            ) : null}
           </div>
-        </div>
+        </button>
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span>{project.latest_paid_users > 0 ? '付费用户' : 'GitHub Stars'}</span>
@@ -986,13 +1010,28 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
             )}
           </div>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>待确认事项</span>
-            <Bell className="h-3.5 w-3.5 text-amber-600" />
-          </div>
-          <div className="mt-1.5 text-2xl font-bold">{pendingActions.length}</div>
-        </div>
+        {(() => {
+          const proposedExpsCount = experiments.filter((e) => e.status === 'proposed').length
+          const totalReviewCount = pendingActions.length + proposedExpsCount
+          return (
+            <button
+              type="button"
+              onClick={() => setTab(proposedExpsCount > 0 && pendingActions.length === 0 ? 'experiments' : 'approvals')}
+              className="rounded-xl border border-slate-200 bg-white p-3.5 text-left transition hover:border-amber-300"
+            >
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <span>待审核 / 确认</span>
+                <Bell className="h-3.5 w-3.5 text-amber-600" />
+              </div>
+              <div className="mt-1.5 flex items-baseline gap-1.5">
+                <span className="text-2xl font-bold">{totalReviewCount}</span>
+                {proposedExpsCount > 0 && (
+                  <span className="text-xs font-medium text-indigo-600">含 {proposedExpsCount} 策略</span>
+                )}
+              </div>
+            </button>
+          )
+        })()}
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span>官网状态</span>
@@ -1005,34 +1044,68 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
       </div>
 
       {/* Detail Tabs */}
-      <div className="flex gap-1 overflow-x-auto border-b border-slate-200">
-        {(
-          [
-            ['board', '概览与任务'],
-            ['experiments', `增长实验与策略 (${project.running_experiments_count})`],
-            ['channels', `推广渠道 (${channels.length})`],
-            ['posts', `发帖效果 (${activePostsCount})`],
-            ['approvals', `确认与执行 (${pendingActions.length})`],
-            ['feedback', `用户反馈 (${openFeedbackCount} 待处理)`],
-            ['facts', '产品资料与设置'],
-          ] as [TabKey, string][]
-        ).map(([k, label]) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => setTab(k)}
-            className={`whitespace-nowrap border-b-2 px-3.5 py-2 text-xs font-medium transition ${
-              tab === k ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      {(() => {
+        const proposedExpsCount = experiments.filter((e) => e.status === 'proposed').length
+        const expTabLabel =
+          proposedExpsCount > 0
+            ? project.running_experiments_count > 0
+              ? `增长实验与策略 (${project.running_experiments_count} 运行 · ${proposedExpsCount} 待审)`
+              : `增长实验与策略 (${proposedExpsCount} 待审核)`
+            : `增长实验与策略 (${project.running_experiments_count})`
+        return (
+          <div className="flex gap-1 overflow-x-auto border-b border-slate-200">
+            {(
+              [
+                ['board', '概览与任务'],
+                ['experiments', expTabLabel],
+                ['channels', `推广渠道 (${channels.length})`],
+                ['posts', `发帖效果 (${activePostsCount})`],
+                ['approvals', `确认与执行 (${pendingActions.length})`],
+                ['feedback', `用户反馈 (${openFeedbackCount} 待处理)`],
+                ['facts', '产品资料与设置'],
+              ] as [TabKey, string][]
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setTab(k)}
+                className={`whitespace-nowrap border-b-2 px-3.5 py-2 text-xs font-medium transition ${
+                  tab === k
+                    ? 'border-indigo-600 text-indigo-600'
+                    : k === 'experiments' && proposedExpsCount > 0
+                      ? 'border-transparent font-semibold text-indigo-600 hover:text-indigo-700'
+                      : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )
+      })()}
 
       {/* Tab 1: Overview + Task Columns */}
       {tab === 'board' && (
         <div className="space-y-4">
+          {experiments.filter((e) => e.status === 'proposed').length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs text-indigo-900">
+              <div className="flex items-center gap-2">
+                <FlaskConical className="h-4 w-4 shrink-0 text-indigo-600" />
+                <span>
+                  策略官已规划{' '}
+                  <strong>{experiments.filter((e) => e.status === 'proposed').length} 条待审核增长实验方案</strong>
+                  ，可直接修改微调、驳回或一键批准启动。
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab('experiments')}
+                className="shrink-0 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+              >
+                去审核修改 →
+              </button>
+            </div>
+          )}
           <div className="rounded-2xl border border-slate-200 bg-white p-4">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">

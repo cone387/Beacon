@@ -107,7 +107,9 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
   const totalRegisteredUsers = projects.reduce((acc, p) => acc + (p.latest_registered_users || 0), 0)
   const totalWau = projects.reduce((acc, p) => acc + (p.latest_wau || 0), 0)
   const totalRunningExps = projects.reduce((acc, p) => acc + (p.running_experiments_count || 0), 0)
+  const totalProposedExps = projects.reduce((acc, p) => acc + (p.proposed_experiments_count || 0), 0)
   const totalStars = projects.reduce((acc, p) => acc + p.latest_stars, 0)
+  const projectsWithDrafts = projects.filter((p) => (p.proposed_experiments_count || 0) > 0)
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 px-4 py-6">
@@ -159,10 +161,15 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>运行中实验</span>
+            <span>增长实验</span>
             <FlaskConical className="h-3.5 w-3.5 text-emerald-600" />
           </div>
-          <div className="mt-1 text-2xl font-bold">{totalRunningExps}</div>
+          <div className="mt-1 flex items-baseline gap-1.5">
+            <span className="text-2xl font-bold">{totalRunningExps}</span>
+            {totalProposedExps > 0 && (
+              <span className="text-xs font-medium text-indigo-600">{totalProposedExps} 待审核</span>
+            )}
+          </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
@@ -173,12 +180,42 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>待你确认</span>
+            <span>待你审核 / 确认</span>
             <Bell className="h-3.5 w-3.5 text-amber-600" />
           </div>
-          <div className="mt-1 text-2xl font-bold">{pendingActions.length}</div>
+          <div className="mt-1 flex items-baseline gap-1.5">
+            <span className="text-2xl font-bold">{pendingActions.length + totalProposedExps}</span>
+            {totalProposedExps > 0 && (
+              <span className="text-xs text-slate-400">含 {totalProposedExps} 策略</span>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* Global Pending AI Strategy Proposals Banner */}
+      {totalProposedExps > 0 && (
+        <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4">
+          <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-indigo-900">
+            <FlaskConical className="h-4 w-4 text-indigo-600" />
+            AI 已自动规划 {totalProposedExps} 条增长实验草案待你审核（可修改微调、驳回或一键批准启动）
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {projectsWithDrafts.map((p) => (
+              <Link
+                key={p.slug}
+                to={`/projects/${p.slug}?tab=experiments`}
+                className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition hover:border-indigo-400 hover:text-indigo-700"
+              >
+                <span className="font-semibold">{p.name}</span>
+                <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                  {p.proposed_experiments_count} 条待审
+                </span>
+                <span className="text-indigo-600">去审核 →</span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Global Pending Approvals Banner */}
       {pendingActions.length > 0 && (
@@ -261,6 +298,11 @@ export function ProjectListPage({ onToast, onGlobalChange }: Props) {
                       {p.pending_actions_count > 0 && (
                         <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
                           {p.pending_actions_count} 待确认
+                        </span>
+                      )}
+                      {p.proposed_experiments_count > 0 && (
+                        <span className="rounded-full bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          {p.proposed_experiments_count} 策略待审
                         </span>
                       )}
                     </div>
