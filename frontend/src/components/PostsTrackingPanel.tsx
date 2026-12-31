@@ -16,9 +16,9 @@ import {
   RefreshCw,
   Trash2,
   AlertTriangle,
-  X,
 } from 'lucide-react'
 import { api } from '../api/client'
+import { ModalFrame } from './ModalFrame'
 import type { ChannelItem, PostMetricSnapshot, PostTrackingStatus, PublishedPost } from '../types'
 
 interface Props {
@@ -549,14 +549,8 @@ export function PostsTrackingPanel({
 
       {/* Modal: Register New Tracked Post */}
       {showNewPost && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <form onSubmit={handleCreatePost} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">补录外部帖子</h2>
-              <button type="button" onClick={() => setShowNewPost(false)} className="text-slate-400 hover:text-slate-700">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+        <ModalFrame title="补录外部帖子" onClose={() => setShowNewPost(false)}>
+          <form onSubmit={handleCreatePost} className="space-y-3">
             <p className="text-[11px] text-slate-500">
               由 Agent 自动发布的帖子会自动回填到这里，无需手填；这里仅用于补录你自己手动发的帖子。
             </p>
@@ -634,19 +628,13 @@ export function PostsTrackingPanel({
               </button>
             </div>
           </form>
-        </div>
+        </ModalFrame>
       )}
 
       {/* Modal: Manual Snapshot & Comment Import */}
       {snapTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <form onSubmit={handleAddSnapshot} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">手动更新数据 · {snapTarget.channel_label}</h2>
-              <button type="button" onClick={() => setSnapTarget(null)} className="text-slate-400 hover:text-slate-700">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+        <ModalFrame title={`手动更新数据 · ${snapTarget.channel_label}`} onClose={() => setSnapTarget(null)}>
+          <form onSubmit={handleAddSnapshot} className="space-y-3">
             <div className="grid grid-cols-3 gap-2">
               {(
                 [
@@ -682,7 +670,7 @@ export function PostsTrackingPanel({
               <label className="mb-1 block text-xs text-slate-600">精选新评论 / 用户痛点（每行一条，可选）</label>
               <textarea
                 rows={3}
-                placeholder="粘贴评论区的真实反馈，可一键进入反馈池..."
+                placeholder="粘贴评论区的真实反馈，可一键进入用户反馈..."
                 value={snapForm.commentsText}
                 onChange={(e) => setSnapForm({ ...snapForm, commentsText: e.target.value })}
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
@@ -709,7 +697,7 @@ export function PostsTrackingPanel({
               </button>
             </div>
           </form>
-        </div>
+        </ModalFrame>
       )}
     </div>
   )

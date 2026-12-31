@@ -5,7 +5,8 @@ export const AUTONOMY_LABEL: Record<string, string> = {
 }
 
 export const PHASE_LABEL: Record<string, string> = {
-  'phase-1-foundation-and-seed-launch': '集中铺量期',
+  'phase-1-foundation-and-seed-launch': '冷启动与种子用户期',
+  'phase-1-seed-users-and-funnel-polish': '种子用户与漏斗打磨期',
   'seed-launch': '冷启动推广期',
   'launch-blitz': '集中铺量冲刺期',
   'track-and-iterate': '追踪反馈与迭代期',
@@ -37,9 +38,12 @@ export const CHANNEL_MODE_LABEL: Record<string, string> = {
 export const CHANNEL_STATUS_LABEL: Record<string, string> = {
   ready: '可发布',
   blocked_invite: '需邀请码（暂跳过）',
+  blocked_invite_code: '需邀请码（暂跳过）',
   blocked_account: '账号受限（暂跳过）',
   paused: '已暂停',
   phase_2_after_live_demo: '下阶段再发',
+  phase_2_after_ios_store: 'iOS 上架后发布',
+  phase_2_after_en_landing: '英文官网上线后发布',
 }
 
 export const FEEDBACK_CATEGORY_LABEL: Record<string, string> = {
@@ -47,6 +51,50 @@ export const FEEDBACK_CATEGORY_LABEL: Record<string, string> = {
   conversion_blocker: '转化卡点',
   bug: '问题反馈',
   testimonial: '用户好评',
+}
+
+export const AGENT_ROLE_LABEL: Record<string, string> = {
+  analyst: '指标与归因分析师',
+  strategist: '增长策略与实验官',
+  content: '多策略内容分发',
+  cro: '漏斗工程优化师',
+  community: '互动与口碑运营',
+}
+
+export const EXPERIMENT_STATUS_LABEL: Record<string, string> = {
+  proposed: '提案待启动',
+  running: '实验进行中',
+  evaluating: '已到期待裁决',
+  won: '已验证有效',
+  lost: '未达目标',
+  mutated: '已变异迭代',
+  cancelled: '已取消',
+}
+
+export const METRIC_KEY_LABEL: Record<string, string> = {
+  registered_users: '总注册用户',
+  new_users_7d: '7日新增注册',
+  new_users_24h: '24h新增注册',
+  wau: '7日活跃',
+  dau: '日活',
+  activated_users: '已激活用户',
+  paid_users: '付费用户',
+  core_actions_7d: '7日核心产出',
+  stars: 'GitHub Stars',
+  gh_unique_visitors_14d: '14日独立访客',
+}
+
+export const MEMORY_TYPE_LABEL: Record<string, string> = {
+  winning_playbook: '有效打法',
+  anti_pattern: '避坑教训',
+  insight: '数据洞察',
+}
+
+export const RESOLVED_VIA_LABEL: Record<string, string> = {
+  web_ui: '网页看板',
+  feishu_card: '飞书卡片',
+  scheduler: '定时自动调度',
+  api: '自动化接口',
 }
 
 export function formatAutonomy(mode: string): string {
@@ -71,4 +119,24 @@ export function formatChannelStatus(status: string): string {
 
 export function formatFeedbackCategory(cat: string): string {
   return FEEDBACK_CATEGORY_LABEL[cat] || cat
+}
+
+export function formatAgentRole(role: string): string {
+  return AGENT_ROLE_LABEL[role] || role
+}
+
+export function formatExperimentStatus(status: string): string {
+  return EXPERIMENT_STATUS_LABEL[status] || status
+}
+
+export function formatMetricKey(key: string): string {
+  return METRIC_KEY_LABEL[key] || key
+}
+
+export function formatMemoryType(t: string): string {
+  return MEMORY_TYPE_LABEL[t] || t
+}
+
+export function formatResolvedVia(via: string): string {
+  return RESOLVED_VIA_LABEL[via] || '系统处理'
 }

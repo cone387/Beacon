@@ -14,7 +14,7 @@ class Base(DeclarativeBase):
 def build_engine(url: str | None = None):
     db_url = url or settings.effective_database_url
     connect_args = {"check_same_thread": False} if db_url.startswith("sqlite") else {}
-    return create_engine(db_url, connect_args=connect_args, future=True)
+    return create_engine(db_url, connect_args=connect_args, pool_pre_ping=True, future=True)
 
 
 engine = build_engine()
@@ -55,6 +55,7 @@ def _ensure_project_columns(target_engine) -> None:
     json_type = "JSON" if is_pg else "TEXT"
     additions: list[tuple[str, str]] = [
         ("notify_enabled", f"BOOLEAN NOT NULL DEFAULT {default_bool}"),
+        ("north_star_metric", "VARCHAR(48) NOT NULL DEFAULT 'registered_users'"),
         ("tracking_config", f"{json_type} NOT NULL DEFAULT '{{}}'"),
     ]
     with target_engine.begin() as conn:
@@ -74,15 +75,36 @@ def _ensure_metric_and_feedback_columns(target_engine) -> None:
     with target_engine.begin() as conn:
         if inspector.has_table("metric_snapshots"):
             existing_m = {col["name"] for col in inspector.get_columns("metric_snapshots")}
-            if "extra_metrics" not in existing_m:
-                conn.execute(text(f"ALTER TABLE metric_snapshots ADD COLUMN extra_metrics {json_type} NOT NULL DEFAULT '{{}}'"))
+            metric_additions: list[tuple[str, str]] = [
+                ("registered_users", "INTEGER NOT NULL DEFAULT 0"),
+                ("new_users_24h", "INTEGER NOT NULL DEFAULT 0"),
+                ("new_users_7d", "INTEGER NOT NULL DEFAULT 0"),
+                ("dau", "INTEGER NOT NULL DEFAULT 0"),
+                ("wau", "INTEGER NOT NULL DEFAULT 0"),
+                ("activated_users", "INTEGER NOT NULL DEFAULT 0"),
+                ("paid_users", "INTEGER NOT NULL DEFAULT 0"),
+                ("core_actions_7d", "INTEGER NOT NULL DEFAULT 0"),
+                ("extra_metrics", f"{json_type} NOT NULL DEFAULT '{{}}'"),
+            ]
+            for col_name, col_def in metric_additions:
+                if col_name not in existing_m:
+                    conn.execute(text(f"ALTER TABLE metric_snapshots ADD COLUMN {col_name} {col_def}"))
 
         if inspector.has_table("feedback_entries"):
             existing_f = {col["name"] for col in inspector.get_columns("feedback_entries")}
             if "linked_task_code" not in existing_f:
                 conn.execute(text("ALTER TABLE feedback_entries ADD COLUMN linked_task_code VARCHAR(32) NOT NULL DEFAULT ''"))
             if "updated_at" not in existing_f:
-                conn.execute(text(f"ALTER TABLE feedback_entries ADD COLUMN updated_at {dt_type} NOT NULL DEFAULT {now_expr}"))
+                if is_pg:
+                    conn.execute(text(f"ALTER TABLE feedback_entries ADD COLUMN updated_at {dt_type} NOT NULL DEFAULT {now_expr}"))
+                else:
+                    conn.execute(text("ALTER TABLE feedback_entries ADD COLUMN updated_at DATETIME NULL"))
+                    conn.execute(
+                        text(
+                            "UPDATE feedback_entries SET updated_at = COALESCE(created_at, CURRENT_TIMESTAMP) "
+                            "WHERE updated_at IS NULL"
+                        )
+                    )
 
 
 def init_db(target_engine=None) -> None:

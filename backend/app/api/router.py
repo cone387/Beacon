@@ -7,19 +7,22 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, update
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..database import get_db
 from .auth import require_auth
 from ..models import (
     ApprovalAction,
     ChannelState,
     FeedbackEntry,
+    GrowthExperiment,
     MetricSnapshot,
     PostMetricSnapshot,
     Project,
     PublishedPost,
+    StrategyMemory,
     TaskItem,
 )
 from ..schemas import (
@@ -29,11 +32,18 @@ from ..schemas import (
     ActionOut,
     ActionRequeueIn,
     ActionResolveIn,
+    AgentDispatchIn,
     ChannelCreate,
     ChannelDispatchIn,
     ChannelOut,
     ChannelPublishIn,
     ChannelUpdate,
+    ExperimentCreateIn,
+    ExperimentEvaluateIn,
+    ExperimentMutateIn,
+    ExperimentOut,
+    ExperimentStartIn,
+    ExperimentUpdateIn,
     FeedbackCreateIn,
     FeedbackOut,
     FeedbackPromoteIn,
@@ -54,6 +64,9 @@ from ..schemas import (
     ProjectDetail,
     ProjectSummary,
     ProjectUpdate,
+    StrategyMemoryCreateIn,
+    StrategyMemoryOut,
+    StrategyMemoryUpdateIn,
     TaskCreate,
     TaskOut,
     TaskRunIn,
@@ -61,6 +74,17 @@ from ..schemas import (
 )
 from ..services.action_executor import resolve_action_in_db
 from ..services.collector import collect_project_metrics, sync_project_prs_in_db
+from ..services.experiment_engine import (
+    AGENT_ROLE_META,
+    RateLimitError,
+    build_agent_context,
+    dispatch_agent_action,
+    evaluate_experiment_in_db,
+    latest_snapshot,
+    next_experiment_code,
+    reap_stale_running_actions,
+    start_experiment_in_db,
+)
 from ..services.feishu_bridge import feishu_bridge
 from ..services.notifier import (
     get_channel_readiness,
@@ -75,6 +99,7 @@ from ..services.post_collector import (
     record_post_snapshot_in_db,
     supports_auto_collect,
 )
+from ..services.product_metrics import backfill_user_deltas, extract_metric_value
 from ..services.scheduler import beacon_scheduler
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_auth)])
@@ -124,11 +149,17 @@ def _channel_to_out(ch: ChannelState) -> ChannelOut:
     )
 
 
+def _caller_resolved_via(caller: dict[str, Any] | None) -> str:
+    if caller and caller.get("via") == "api_token":
+        return "api"
+    return "web_ui"
+
+
 def _project_to_summary(db: Session, p: Project, include_facts: bool = False) -> ProjectSummary | ProjectDetail:
     latest_metric = db.scalar(
         select(MetricSnapshot)
         .where(MetricSnapshot.project_id == p.id)
-        .order_by(desc(MetricSnapshot.recorded_at))
+        .order_by(desc(MetricSnapshot.recorded_at), desc(MetricSnapshot.id))
         .limit(1)
     )
     pending_actions = db.scalars(
@@ -149,6 +180,22 @@ def _project_to_summary(db: Session, p: Project, include_facts: bool = False) ->
             )
         ).all()
     )
+    running_experiments_count = len(
+        db.scalars(
+            select(GrowthExperiment.id).where(
+                GrowthExperiment.project_id == p.id,
+                GrowthExperiment.status.in_(["running", "evaluating"]),
+            )
+        ).all()
+    )
+    playbook_count = len(
+        db.scalars(
+            select(StrategyMemory.id).where(
+                StrategyMemory.project_id == p.id,
+                StrategyMemory.is_active.is_(True),
+            )
+        ).all()
+    )
 
     base = dict(
         id=p.id,
@@ -160,6 +207,7 @@ def _project_to_summary(db: Session, p: Project, include_facts: bool = False) ->
         demo_url=p.demo_url,
         phase=p.phase,
         autonomy_mode=p.autonomy_mode,
+        north_star_metric=p.north_star_metric or "registered_users",
         is_active=p.is_active,
         notify_enabled=p.notify_enabled,
         created_at=p.created_at,
@@ -167,14 +215,110 @@ def _project_to_summary(db: Session, p: Project, include_facts: bool = False) ->
         latest_stars=latest_metric.stars if latest_metric else 0,
         latest_open_issues=latest_metric.open_issues if latest_metric else 0,
         latest_site_ok=latest_metric.site_ok if latest_metric else None,
+        latest_registered_users=latest_metric.registered_users if latest_metric else 0,
+        latest_new_users_7d=latest_metric.new_users_7d if latest_metric else 0,
+        latest_dau=latest_metric.dau if latest_metric else 0,
+        latest_wau=latest_metric.wau if latest_metric else 0,
+        latest_activated_users=latest_metric.activated_users if latest_metric else 0,
+        latest_paid_users=latest_metric.paid_users if latest_metric else 0,
+        latest_core_actions_7d=latest_metric.core_actions_7d if latest_metric else 0,
         pending_actions_count=len(pending_actions),
         ready_channels_count=ready_count,
         open_feedback_count=open_feedback_count,
         active_posts_count=active_posts_count,
+        running_experiments_count=running_experiments_count,
+        playbook_count=playbook_count,
     )
     if include_facts:
-        return ProjectDetail(**base, facts_md=p.facts_md, tracking_config=p.tracking_config or {})
+        cfg = p.tracking_config or {}
+        db_connected = bool(cfg.get("product_adapter") and settings.resolved_product_db_url(p.slug))
+        return ProjectDetail(
+            **base,
+            facts_md=p.facts_md,
+            tracking_config=cfg,
+            product_db_connected=db_connected,
+        )
     return ProjectSummary(**base)
+
+
+def _experiment_to_out(exp: GrowthExperiment, snap: MetricSnapshot | None) -> ExperimentOut:
+    now = datetime.now(timezone.utc)
+    live_val = extract_metric_value(snap, exp.target_metric)
+    current = (
+        live_val
+        if exp.status in ("proposed", "running", "evaluating")
+        else (exp.actual_value if exp.actual_value is not None else live_val)
+    )
+    span = exp.target_value - exp.baseline_value
+    if span > 0:
+        pct = int(max(0.0, min(100.0, ((current - exp.baseline_value) / span) * 100.0)))
+    elif current > exp.baseline_value:
+        pct = 100
+    else:
+        pct = 0
+
+    eval_dt = _ensure_utc(exp.evaluate_at)
+    days_remaining = 0
+    is_due = False
+    if eval_dt is not None and exp.status in ("running", "evaluating"):
+        if eval_dt <= now:
+            is_due = True
+        else:
+            days_remaining = max(1, int((eval_dt - now).total_seconds() // 86400) + 1)
+
+    return ExperimentOut(
+        id=exp.id,
+        project_id=exp.project_id,
+        code=exp.code,
+        title=exp.title,
+        agent_role=exp.agent_role,
+        strategy_tag=exp.strategy_tag,
+        hypothesis=exp.hypothesis,
+        execution_plan=exp.execution_plan,
+        target_metric=exp.target_metric,
+        baseline_value=exp.baseline_value,
+        target_value=exp.target_value,
+        actual_value=exp.actual_value,
+        live_metric_value=live_val,
+        progress_pct=pct,
+        observation_days=exp.observation_days,
+        status=exp.status,
+        verdict_summary=exp.verdict_summary,
+        next_mutation=exp.next_mutation,
+        parent_experiment_id=exp.parent_experiment_id,
+        linked_task_code=exp.linked_task_code,
+        linked_post_id=exp.linked_post_id,
+        started_at=exp.started_at,
+        evaluate_at=exp.evaluate_at,
+        completed_at=exp.completed_at,
+        created_at=exp.created_at,
+        updated_at=exp.updated_at,
+        days_remaining=days_remaining,
+        is_due_for_eval=is_due,
+    )
+
+
+def _carry_forward_anchor_snapshot(project_id: int, latest: MetricSnapshot | None, event_note: str) -> MetricSnapshot:
+    return MetricSnapshot(
+        project_id=project_id,
+        stars=latest.stars if latest else 0,
+        forks=latest.forks if latest else 0,
+        open_issues=latest.open_issues if latest else 0,
+        open_prs=latest.open_prs if latest else 0,
+        license_spdx=latest.license_spdx if latest else "",
+        site_ok=latest.site_ok if latest else True,
+        site_latency_ms=latest.site_latency_ms if latest else 0,
+        registered_users=latest.registered_users if latest else 0,
+        new_users_24h=latest.new_users_24h if latest else 0,
+        new_users_7d=latest.new_users_7d if latest else 0,
+        dau=latest.dau if latest else 0,
+        wau=latest.wau if latest else 0,
+        activated_users=latest.activated_users if latest else 0,
+        paid_users=latest.paid_users if latest else 0,
+        core_actions_7d=latest.core_actions_7d if latest else 0,
+        event_note=event_note[:200],
+        extra_metrics=latest.extra_metrics if latest and latest.extra_metrics else {},
+    )
 
 
 def _get_project_or_404(db: Session, slug: str) -> Project:
@@ -287,6 +431,9 @@ def _next_task_code(db: Session, project_id: int, lane: str) -> str:
 def health(db: Session = Depends(get_db)) -> dict[str, Any]:
     projects_count = len(db.scalars(select(Project.id)).all())
     pending_count = len(db.scalars(select(ApprovalAction.id).where(ApprovalAction.status == "pending")).all())
+    sched = beacon_scheduler.status_dict()
+    sched_has_error = bool(sched.pop("last_error", ""))
+    sched["has_error"] = sched_has_error
     return {
         "ok": True,
         "projects_count": projects_count,
@@ -294,9 +441,9 @@ def health(db: Session = Depends(get_db)) -> dict[str, Any]:
         "feishu_bridge": {
             "running": feishu_bridge.running,
             "connected": bool(feishu_bridge.running and feishu_bridge.connected_app_id),
-            "last_error": feishu_bridge.last_error,
+            "has_error": bool(feishu_bridge.last_error),
         },
-        "scheduler": beacon_scheduler.status_dict(),
+        "scheduler": sched,
     }
 
 
@@ -321,6 +468,7 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)):
         phase=payload.phase,
         autonomy_mode=payload.autonomy_mode,
         facts_md=payload.facts_md,
+        north_star_metric=payload.north_star_metric,
         tracking_config=payload.tracking_config,
     )
     db.add(proj)
@@ -333,6 +481,7 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(proj)
     return _project_to_summary(db, proj, include_facts=True)
+
 
 
 @router.get("/projects/{slug}", response_model=ProjectDetail)
@@ -349,6 +498,7 @@ def update_project(slug: str, payload: ProjectUpdate, db: Session = Depends(get_
     db.commit()
     db.refresh(proj)
     return _project_to_summary(db, proj, include_facts=True)
+
 
 
 @router.delete("/projects/{slug}", status_code=204)
@@ -406,7 +556,13 @@ def delete_task(slug: str, task_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/projects/{slug}/tasks/{task_id}/run", response_model=ActionOut, status_code=201)
-def run_task_now(slug: str, task_id: int, payload: TaskRunIn | None = None, db: Session = Depends(get_db)):
+def run_task_now(
+    slug: str,
+    task_id: int,
+    payload: TaskRunIn | None = None,
+    db: Session = Depends(get_db),
+    caller: dict[str, Any] = Depends(require_auth),
+):
     """对单条任务一键派发给本机 Runner 执行，无需绕道飞书卡片确认。"""
     proj = _get_project_or_404(db, slug)
     task = db.scalar(select(TaskItem).where(TaskItem.project_id == proj.id, TaskItem.id == task_id))
@@ -446,7 +602,7 @@ def run_task_now(slug: str, task_id: int, payload: TaskRunIn | None = None, db: 
         status="resolved",
         choice=mode,
         choice_label=f"立即执行 {task.code}",
-        resolved_via="web_ui",
+        resolved_via=_caller_resolved_via(caller),
         resolved_at=now,
         dispatch_status="queued",
         execution_result=f"已派发任务 {task.code}，等待本机 Runner 认领执行（1 分钟内）",
@@ -498,6 +654,7 @@ def dispatch_channel_publish(
     channel_key: str,
     payload: ChannelDispatchIn | None = None,
     db: Session = Depends(get_db),
+    caller: dict[str, Any] = Depends(require_auth),
 ):
     """一键派发本机 Agent 自动前往指定渠道发布，发完后由 Agent 自动回填帖子链接并开启效果追踪。"""
     proj = _get_project_or_404(db, slug)
@@ -533,7 +690,7 @@ def dispatch_channel_publish(
         status="resolved",
         choice="channel_publish",
         choice_label=f"自动发布至 {ch.label}",
-        resolved_via="web_ui",
+        resolved_via=_caller_resolved_via(caller),
         resolved_at=now,
         dispatch_status="queued",
         execution_result=f"已派发「{ch.label}」自动发布任务，等待本机 Runner 认领执行（1 分钟内）",
@@ -554,25 +711,10 @@ def mark_channel_published(slug: str, channel_key: str, payload: ChannelPublishI
     ch.last_posted_at = now
     ch.last_post_url = payload.post_url
 
-    latest = db.scalar(
-        select(MetricSnapshot).where(MetricSnapshot.project_id == proj.id).order_by(desc(MetricSnapshot.recorded_at)).limit(1)
-    )
+    latest = latest_snapshot(db, proj.id)
     baseline_stars = latest.stars if latest else 0
     note = payload.event_note or f"发布至 {ch.label}"
-    db.add(
-        MetricSnapshot(
-            project_id=proj.id,
-            stars=baseline_stars,
-            forks=latest.forks if latest else 0,
-            open_issues=latest.open_issues if latest else 0,
-            open_prs=latest.open_prs if latest else 0,
-            license_spdx=latest.license_spdx if latest else "",
-            site_ok=latest.site_ok if latest else True,
-            site_latency_ms=latest.site_latency_ms if latest else 0,
-            event_note=note,
-            extra_metrics=latest.extra_metrics if latest and latest.extra_metrics else {},
-        )
-    )
+    db.add(_carry_forward_anchor_snapshot(proj.id, latest, note))
 
     # Automatically create a PublishedPost tracking record (avoid duplicate URL)
     existing_post = db.scalar(
@@ -627,7 +769,8 @@ def list_all_actions(
 
 @router.get("/actions/dispatch-queue", response_model=list[ActionOut])
 def list_dispatch_queue(project_slug: str | None = None, limit: int = 10, db: Session = Depends(get_db)):
-    """返回已审批通过、等待本机 Runner 认领执行的动作队列（按审批先后 FIFO）。"""
+    """返回已审批通过、等待本机 Runner 认领执行的动作队列（按审批先后 FIFO），并顺带回收超时异常会话。"""
+    reap_stale_running_actions(db, timeout_minutes=45)
     stmt = select(ApprovalAction).where(
         ApprovalAction.status == "resolved",
         ApprovalAction.dispatch_status == "queued",
@@ -711,31 +854,55 @@ def resolve_action(action_id: str, payload: ActionResolveIn, db: Session = Depen
 
 @router.post("/actions/{action_id}/claim", response_model=ActionOut)
 def claim_action(action_id: str, payload: ActionClaimIn, db: Session = Depends(get_db)):
-    """本机 Runner 原子认领待执行动作（queued -> running），防止并发重复执行。"""
-    action = db.scalar(select(ApprovalAction).where(ApprovalAction.action_id == action_id))
-    if action is None:
-        raise HTTPException(status_code=404, detail="Action not found")
-    if action.status != "resolved":
-        raise HTTPException(status_code=409, detail="Action is not resolved yet")
-    if action.dispatch_status != "queued":
-        raise HTTPException(status_code=409, detail=f"Action dispatch_status is '{action.dispatch_status}', not 'queued'")
-    action.dispatch_status = "running"
-    action.dispatch_runner = payload.runner_id or "local-runner"
+    """本机 Runner 原子认领待执行动作（条件 UPDATE queued -> running），防止并发重复执行。"""
+    now = datetime.now(timezone.utc)
+    runner = payload.runner_id or "local-runner"
+    values: dict[str, Any] = {
+        "dispatch_status": "running",
+        "dispatch_runner": runner,
+        "dispatched_at": now,
+        "execution_result": payload.note or f"已由 {runner} 认领执行",
+    }
     if payload.conversation_id:
-        action.dispatch_conversation_id = payload.conversation_id
-    action.dispatched_at = datetime.now(timezone.utc)
-    action.execution_result = payload.note or f"已由 {action.dispatch_runner} 认领执行"
+        values["dispatch_conversation_id"] = payload.conversation_id
+
+    res = db.execute(
+        update(ApprovalAction)
+        .where(
+            ApprovalAction.action_id == action_id,
+            ApprovalAction.status == "resolved",
+            ApprovalAction.dispatch_status == "queued",
+        )
+        .values(**values)
+    )
+    if res.rowcount == 0:
+        action = db.scalar(select(ApprovalAction).where(ApprovalAction.action_id == action_id))
+        if action is None:
+            raise HTTPException(status_code=404, detail="Action not found")
+        if action.status != "resolved":
+            raise HTTPException(status_code=409, detail="Action is not resolved yet")
+        raise HTTPException(
+            status_code=409,
+            detail=f"Action dispatch_status is '{action.dispatch_status}', not 'queued'",
+        )
     db.commit()
-    db.refresh(action)
+    action = db.scalar(select(ApprovalAction).where(ApprovalAction.action_id == action_id))
     return _action_to_out(db, action)
 
 
 @router.post("/actions/{action_id}/complete", response_model=ActionOut)
 def complete_action(action_id: str, payload: ActionCompleteIn, db: Session = Depends(get_db)):
-    """本机 Runner / Agent 回报执行结果（done / failed），可选自动推送飞书/Bark 回执。"""
+    """本机 Runner / Agent 回报执行结果（仅允许 running -> done / failed，防止超时回收重排后的旧会话误覆盖）。"""
     action = db.scalar(select(ApprovalAction).where(ApprovalAction.action_id == action_id))
     if action is None:
         raise HTTPException(status_code=404, detail="Action not found")
+    if action.status != "resolved":
+        raise HTTPException(status_code=409, detail="Action is not resolved yet")
+    if action.dispatch_status != "running":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Action dispatch_status is '{action.dispatch_status}', only 'running' can complete",
+        )
     action.dispatch_status = "done" if payload.success else "failed"
     action.completed_at = datetime.now(timezone.utc)
     if payload.result:
@@ -770,9 +937,30 @@ MANUAL_TRIGGER_META: dict[str, tuple[str, str]] = {
 
 
 @router.post("/projects/{slug}/trigger", response_model=ActionOut, status_code=201)
-def trigger_manual_run(slug: str, payload: ManualTriggerIn, db: Session = Depends(get_db)):
-    """从 Web 看板一键派发本机 Agent 立即执行（1 分钟内由 beacon-action-dispatcher 认领）。"""
+def trigger_manual_run(
+    slug: str,
+    payload: ManualTriggerIn,
+    db: Session = Depends(get_db),
+    caller: dict[str, Any] = Depends(require_auth),
+):
+    """从 Web 看板或 API 一键派发本机 Agent 立即执行（1 分钟内由派发器认领）。"""
     proj = _get_project_or_404(db, slug)
+    if payload.mode in AGENT_ROLE_META:
+        try:
+            action = dispatch_agent_action(
+                db,
+                proj,
+                role=payload.mode,
+                focus=payload.focus,
+                title=payload.title,
+                resolved_via=_caller_resolved_via(caller),
+            )
+        except RateLimitError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        db.commit()
+        db.refresh(action)
+        return _action_to_out(db, action)
+
     default_title, default_summary = MANUAL_TRIGGER_META[payload.mode]
     now = datetime.now(timezone.utc)
     action_id = f"{slug}-run-{payload.mode}-{int(now.timestamp())}"
@@ -792,7 +980,7 @@ def trigger_manual_run(slug: str, payload: ManualTriggerIn, db: Session = Depend
         status="resolved",
         choice=payload.mode,
         choice_label=default_title,
-        resolved_via="web_ui",
+        resolved_via=_caller_resolved_via(caller),
         resolved_at=now,
         dispatch_status="queued",
         execution_result="已从 Web 看板手动触发，等待本机 Runner 认领执行（1 分钟内）",
@@ -851,12 +1039,16 @@ def test_notification_api(payload: NotificationTestIn, db: Session = Depends(get
 
 @router.post("/actions/{action_id}/requeue", response_model=ActionOut)
 def requeue_action(action_id: str, payload: ActionRequeueIn | None = None, db: Session = Depends(get_db)):
-    """将已审批但未执行或失败的动作重新放回本机派发队列。"""
+    """将已审批但未执行或失败的动作重新放回本机派发队列（禁止重派正在运行中或已暂缓/拒绝的事项）。"""
     action = db.scalar(select(ApprovalAction).where(ApprovalAction.action_id == action_id))
     if action is None:
         raise HTTPException(status_code=404, detail="Action not found")
     if action.status != "resolved":
-        raise HTTPException(status_code=409, detail="Only resolved actions can be requeued")
+        raise HTTPException(status_code=409, detail="仅已确认的事项允许重新派发")
+    if action.dispatch_status == "running":
+        raise HTTPException(status_code=409, detail="任务正在执行中，请勿并发重复派发")
+    if action.choice in ("defer", "reject", "skip", "pause", "cancel"):
+        raise HTTPException(status_code=409, detail="已暂缓或拒绝的事项不可重新派发执行")
     action.dispatch_status = "queued"
     action.dispatched_at = None
     action.completed_at = None
@@ -873,10 +1065,10 @@ def list_metrics(slug: str, limit: int = 60, db: Session = Depends(get_db)):
     rows = db.scalars(
         select(MetricSnapshot)
         .where(MetricSnapshot.project_id == proj.id)
-        .order_by(MetricSnapshot.recorded_at.asc())
-        .limit(limit)
+        .order_by(desc(MetricSnapshot.recorded_at), desc(MetricSnapshot.id))
+        .limit(max(1, min(limit, 365)))
     ).all()
-    return rows
+    return list(reversed(rows))
 
 
 @router.post("/projects/{slug}/metrics", response_model=MetricOut, status_code=201)
@@ -892,7 +1084,17 @@ def record_metric(slug: str, payload: MetricCreateIn, db: Session = Depends(get_
 @router.post("/projects/{slug}/collect", response_model=MetricOut)
 def trigger_collect(slug: str, db: Session = Depends(get_db)):
     proj = _get_project_or_404(db, slug)
-    data = collect_project_metrics(proj.repo, proj.homepage_url, proj.tracking_config or {})
+    prev = latest_snapshot(db, proj.id)
+    data = collect_project_metrics(
+        proj.repo,
+        proj.homepage_url,
+        proj.tracking_config or {},
+        slug=proj.slug,
+        previous_snapshot=prev,
+    )
+    exact_24h = bool(data.pop("_exact_24h", False))
+    exact_7d = bool(data.pop("_exact_7d", False))
+    backfill_user_deltas(db, proj.id, data, exact_24h=exact_24h, exact_7d=exact_7d)
     synced_prs = sync_project_prs_in_db(db, proj)
     if synced_prs:
         extra = dict(data.get("extra_metrics") or {})
@@ -953,6 +1155,7 @@ def promote_feedback_to_task(
     feedback_id: int,
     payload: FeedbackPromoteIn,
     db: Session = Depends(get_db),
+    caller: dict[str, Any] = Depends(require_auth),
 ) -> dict[str, Any]:
     """一键将用户反馈转为待办任务，标记反馈为已转任务，可选立即派发给本机 Runner。"""
     proj = _get_project_or_404(db, slug)
@@ -1001,7 +1204,7 @@ def promote_feedback_to_task(
             status="resolved",
             choice=mode,
             choice_label=f"反馈转执行 {code}",
-            resolved_via="web_ui",
+            resolved_via=_caller_resolved_via(caller),
             resolved_at=now,
             dispatch_status="queued",
             execution_result=f"已由反馈 #{fb.id} 生成 {code} 并派发给本机 Runner",
@@ -1038,9 +1241,7 @@ def list_posts(slug: str, tracking_status: str | None = None, db: Session = Depe
 def create_post(slug: str, payload: PostCreateIn, db: Session = Depends(get_db)):
     proj = _get_project_or_404(db, slug)
     now = _ensure_utc(payload.published_at) or datetime.now(timezone.utc)
-    latest = db.scalar(
-        select(MetricSnapshot).where(MetricSnapshot.project_id == proj.id).order_by(desc(MetricSnapshot.recorded_at)).limit(1)
-    )
+    latest = latest_snapshot(db, proj.id)
     baseline_stars = latest.stars if latest else 0
 
     utm_base = str((proj.tracking_config or {}).get("utm_base_url") or proj.homepage_url or "")
@@ -1072,20 +1273,7 @@ def create_post(slug: str, payload: PostCreateIn, db: Session = Depends(get_db))
     if payload.update_channel and ch is not None:
         ch.last_posted_at = now
         ch.last_post_url = post.post_url
-        db.add(
-            MetricSnapshot(
-                project_id=proj.id,
-                stars=baseline_stars,
-                forks=latest.forks if latest else 0,
-                open_issues=latest.open_issues if latest else 0,
-                open_prs=latest.open_prs if latest else 0,
-                license_spdx=latest.license_spdx if latest else "",
-                site_ok=latest.site_ok if latest else True,
-                site_latency_ms=latest.site_latency_ms if latest else 0,
-                event_note=title[:200],
-                extra_metrics=latest.extra_metrics if latest and latest.extra_metrics else {},
-            )
-        )
+        db.add(_carry_forward_anchor_snapshot(proj.id, latest, title[:200]))
 
     db.commit()
     db.refresh(post)
@@ -1370,3 +1558,343 @@ def import_ops_dir(payload: OpsImportIn, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(proj)
     return _project_to_summary(db, proj, include_facts=True)
+
+
+# --- Multi-Agent Context, Dispatch, Growth Experiments & Strategy Playbook ---
+@router.get("/projects/{slug}/agent-context")
+def get_project_agent_context(slug: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """为 5 个专职 Agent 提供实时统一的业务指标、漏斗卡点诊断、运行中实验与策略记忆库上下文。"""
+    proj = _get_project_or_404(db, slug)
+    return build_agent_context(db, proj)
+
+
+@router.post("/projects/{slug}/agents/dispatch", response_model=ActionOut, status_code=201)
+def dispatch_specialized_agent(
+    slug: str,
+    payload: AgentDispatchIn,
+    db: Session = Depends(get_db),
+    caller: dict[str, Any] = Depends(require_auth),
+):
+    """一键派发指定角色的专职 Agent（analyst / strategist / content / cro / community）。"""
+    proj = _get_project_or_404(db, slug)
+    try:
+        action = dispatch_agent_action(
+            db,
+            proj,
+            role=payload.role,
+            focus=payload.focus,
+            experiment_code=payload.experiment_code,
+            title=payload.title,
+            resolved_via=_caller_resolved_via(caller),
+        )
+    except RateLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    db.commit()
+    db.refresh(action)
+    return _action_to_out(db, action)
+
+
+@router.get("/projects/{slug}/experiments", response_model=list[ExperimentOut])
+def list_experiments(slug: str, status: str | None = None, db: Session = Depends(get_db)):
+    proj = _get_project_or_404(db, slug)
+    stmt = select(GrowthExperiment).where(GrowthExperiment.project_id == proj.id)
+    if status:
+        stmt = stmt.where(GrowthExperiment.status == status)
+    rows = db.scalars(stmt.order_by(desc(GrowthExperiment.created_at))).all()
+    snap = latest_snapshot(db, proj.id)
+    return [_experiment_to_out(e, snap) for e in rows]
+
+
+@router.post("/projects/{slug}/experiments", response_model=ExperimentOut, status_code=201)
+def create_experiment(
+    slug: str,
+    payload: ExperimentCreateIn,
+    db: Session = Depends(get_db),
+    caller: dict[str, Any] = Depends(require_auth),
+):
+    proj = _get_project_or_404(db, slug)
+    title_clean = payload.title.strip()
+    hyp_clean = payload.hypothesis.strip()
+    if not title_clean or not hyp_clean:
+        raise HTTPException(status_code=422, detail="实验标题与核心假设不能为空")
+
+    code = payload.code.strip().upper() or next_experiment_code(db, proj.id)
+    if db.scalar(select(GrowthExperiment).where(GrowthExperiment.project_id == proj.id, GrowthExperiment.code == code)):
+        code = next_experiment_code(db, proj.id)
+
+    target_metric = payload.target_metric.strip() or proj.north_star_metric or "registered_users"
+    snap = latest_snapshot(db, proj.id)
+    live_base = extract_metric_value(snap, target_metric)
+    baseline = float(payload.baseline_value) if payload.baseline_value is not None else live_base
+    target = float(payload.target_value) if payload.target_value > 0 else (baseline + 1.0)
+
+    exp = GrowthExperiment(
+        project_id=proj.id,
+        code=code,
+        title=title_clean,
+        agent_role=payload.agent_role,
+        strategy_tag=payload.strategy_tag.strip() or "核心切口",
+        hypothesis=hyp_clean,
+        execution_plan=payload.execution_plan.strip(),
+        target_metric=target_metric,
+        baseline_value=baseline,
+        target_value=target,
+        observation_days=payload.observation_days,
+        linked_task_code=payload.linked_task_code.strip(),
+        linked_post_id=payload.linked_post_id,
+        status="proposed",
+    )
+    db.add(exp)
+    db.flush()
+
+    if payload.start_now:
+        try:
+            start_experiment_in_db(
+                db,
+                proj,
+                exp,
+                dispatch_agent=payload.dispatch_agent,
+                resolved_via=_caller_resolved_via(caller),
+            )
+        except RateLimitError as exc:
+            db.rollback()
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+    else:
+        db.commit()
+        db.refresh(exp)
+    return _experiment_to_out(exp, snap)
+
+
+@router.patch("/projects/{slug}/experiments/{exp_id}", response_model=ExperimentOut)
+def update_experiment(slug: str, exp_id: int, payload: ExperimentUpdateIn, db: Session = Depends(get_db)):
+    proj = _get_project_or_404(db, slug)
+    exp = db.scalar(
+        select(GrowthExperiment).where(GrowthExperiment.project_id == proj.id, GrowthExperiment.id == exp_id)
+    )
+    if exp is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    updates = payload.model_dump(exclude_unset=True)
+    if "status" in updates:
+        new_status = updates["status"]
+        if new_status != exp.status:
+            if new_status != "cancelled":
+                raise HTTPException(
+                    status_code=409,
+                    detail="请通过 /start、/evaluate 或 /mutate 推进实验状态，PATCH 仅允许取消实验",
+                )
+            exp.completed_at = datetime.now(timezone.utc)
+    for field, value in updates.items():
+        setattr(exp, field, value)
+    db.commit()
+    db.refresh(exp)
+    return _experiment_to_out(exp, latest_snapshot(db, proj.id))
+
+
+@router.delete("/projects/{slug}/experiments/{exp_id}", status_code=204)
+def delete_experiment(slug: str, exp_id: int, db: Session = Depends(get_db)):
+    proj = _get_project_or_404(db, slug)
+    exp = db.scalar(
+        select(GrowthExperiment).where(GrowthExperiment.project_id == proj.id, GrowthExperiment.id == exp_id)
+    )
+    if exp is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    db.delete(exp)
+    db.commit()
+
+
+@router.post("/projects/{slug}/experiments/{exp_id}/start")
+def start_experiment(
+    slug: str,
+    exp_id: int,
+    payload: ExperimentStartIn | None = None,
+    db: Session = Depends(get_db),
+    caller: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
+    proj = _get_project_or_404(db, slug)
+    exp = db.scalar(
+        select(GrowthExperiment).where(GrowthExperiment.project_id == proj.id, GrowthExperiment.id == exp_id)
+    )
+    if exp is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    dispatch_flag = payload.dispatch_agent if payload is not None else True
+    focus = payload.focus if payload is not None else ""
+    try:
+        updated, action = start_experiment_in_db(
+            db,
+            proj,
+            exp,
+            dispatch_agent=dispatch_flag,
+            focus=focus,
+            resolved_via=_caller_resolved_via(caller),
+        )
+    except RateLimitError as exc:
+        db.rollback()
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "experiment": _experiment_to_out(updated, latest_snapshot(db, proj.id)).model_dump(mode="json"),
+        "action": _action_to_out(db, action).model_dump(mode="json") if action else None,
+    }
+
+
+@router.post("/projects/{slug}/experiments/{exp_id}/evaluate")
+def evaluate_experiment(
+    slug: str,
+    exp_id: int,
+    payload: ExperimentEvaluateIn | None = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    proj = _get_project_or_404(db, slug)
+    exp = db.scalar(
+        select(GrowthExperiment).where(GrowthExperiment.project_id == proj.id, GrowthExperiment.id == exp_id)
+    )
+    if exp is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    p = payload or ExperimentEvaluateIn()
+    try:
+        updated, mem = evaluate_experiment_in_db(
+            db,
+            proj,
+            exp,
+            verdict=p.verdict,
+            actual_value=p.actual_value,
+            verdict_summary=p.verdict_summary,
+            next_mutation=p.next_mutation,
+            auto_record_memory=p.auto_record_memory,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "experiment": _experiment_to_out(updated, latest_snapshot(db, proj.id)).model_dump(mode="json"),
+        "memory": StrategyMemoryOut.model_validate(mem).model_dump(mode="json") if mem else None,
+    }
+
+
+@router.post("/projects/{slug}/experiments/{exp_id}/mutate")
+def mutate_experiment(
+    slug: str,
+    exp_id: int,
+    payload: ExperimentMutateIn,
+    db: Session = Depends(get_db),
+    caller: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
+    """将未达标/待优化实验变异衍生为新一轮对照实验，并可选立即启动执行。"""
+    proj = _get_project_or_404(db, slug)
+    parent = db.scalar(
+        select(GrowthExperiment).where(GrowthExperiment.project_id == proj.id, GrowthExperiment.id == exp_id)
+    )
+    if parent is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    if parent.status in ("proposed", "cancelled"):
+        raise HTTPException(status_code=409, detail="提案中或已取消的实验不可衍生变异")
+    title_clean = payload.title.strip()
+    hyp_clean = payload.hypothesis.strip()
+    if not title_clean or not hyp_clean:
+        raise HTTPException(status_code=422, detail="变异实验的标题与核心假设不能为空")
+
+    if parent.status in ("lost", "evaluating", "running"):
+        parent.status = "mutated"
+        if not parent.completed_at:
+            parent.completed_at = datetime.now(timezone.utc)
+
+    snap = latest_snapshot(db, proj.id)
+    live_base = extract_metric_value(snap, parent.target_metric)
+    child = GrowthExperiment(
+        project_id=proj.id,
+        code=next_experiment_code(db, proj.id),
+        title=title_clean,
+        agent_role=parent.agent_role,
+        strategy_tag=(payload.strategy_tag.strip() or f"{parent.strategy_tag}_v2")[:64],
+        hypothesis=hyp_clean,
+        execution_plan=payload.execution_plan.strip(),
+        target_metric=parent.target_metric,
+        baseline_value=live_base,
+        target_value=float(payload.target_value) if payload.target_value is not None else max(parent.target_value, live_base + 1.0),
+        observation_days=payload.observation_days,
+        parent_experiment_id=parent.id,
+        status="proposed",
+    )
+    db.add(child)
+    db.flush()
+
+    action: ApprovalAction | None = None
+    if payload.start_now:
+        try:
+            child, action = start_experiment_in_db(
+                db,
+                proj,
+                child,
+                dispatch_agent=payload.dispatch_agent,
+                resolved_via=_caller_resolved_via(caller),
+            )
+        except RateLimitError as exc:
+            db.rollback()
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+    else:
+        db.commit()
+        db.refresh(child)
+
+    return {
+        "parent": _experiment_to_out(parent, snap).model_dump(mode="json"),
+        "experiment": _experiment_to_out(child, snap).model_dump(mode="json"),
+        "action": _action_to_out(db, action).model_dump(mode="json") if action else None,
+    }
+
+
+@router.get("/projects/{slug}/memories", response_model=list[StrategyMemoryOut])
+def list_strategy_memories(
+    slug: str,
+    memory_type: str | None = None,
+    include_inactive: bool = False,
+    db: Session = Depends(get_db),
+):
+    proj = _get_project_or_404(db, slug)
+    stmt = select(StrategyMemory).where(StrategyMemory.project_id == proj.id)
+    if memory_type:
+        stmt = stmt.where(StrategyMemory.memory_type == memory_type)
+    if not include_inactive:
+        stmt = stmt.where(StrategyMemory.is_active.is_(True))
+    return db.scalars(stmt.order_by(desc(StrategyMemory.confidence), desc(StrategyMemory.updated_at))).all()
+
+
+@router.post("/projects/{slug}/memories", response_model=StrategyMemoryOut, status_code=201)
+def create_strategy_memory(slug: str, payload: StrategyMemoryCreateIn, db: Session = Depends(get_db)):
+    proj = _get_project_or_404(db, slug)
+    mem = StrategyMemory(project_id=proj.id, **payload.model_dump())
+    db.add(mem)
+    db.commit()
+    db.refresh(mem)
+    return mem
+
+
+@router.patch("/projects/{slug}/memories/{memory_id}", response_model=StrategyMemoryOut)
+def update_strategy_memory(
+    slug: str,
+    memory_id: int,
+    payload: StrategyMemoryUpdateIn,
+    db: Session = Depends(get_db),
+):
+    proj = _get_project_or_404(db, slug)
+    mem = db.scalar(
+        select(StrategyMemory).where(StrategyMemory.project_id == proj.id, StrategyMemory.id == memory_id)
+    )
+    if mem is None:
+        raise HTTPException(status_code=404, detail="Strategy memory not found")
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(mem, field, value)
+    db.commit()
+    db.refresh(mem)
+    return mem
+
+
+@router.delete("/projects/{slug}/memories/{memory_id}", status_code=204)
+def delete_strategy_memory(slug: str, memory_id: int, db: Session = Depends(get_db)):
+    proj = _get_project_or_404(db, slug)
+    mem = db.scalar(
+        select(StrategyMemory).where(StrategyMemory.project_id == proj.id, StrategyMemory.id == memory_id)
+    )
+    if mem is None:
+        raise HTTPException(status_code=404, detail="Strategy memory not found")
+    db.delete(mem)
+    db.commit()

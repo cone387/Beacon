@@ -16,7 +16,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..models import Project, TaskItem
+from ..models import MetricSnapshot, Project, TaskItem
+from .product_metrics import FIRST_CLASS_METRIC_KEYS, collect_first_party_product_metrics
 
 logger = logging.getLogger("beacon.collector")
 
@@ -173,10 +174,20 @@ def collect_project_metrics(
     repo: str,
     homepage_url: str = "",
     tracking_config: dict[str, Any] | None = None,
+    slug: str = "",
+    previous_snapshot: MetricSnapshot | None = None,
 ) -> dict[str, Any]:
-    """采集 GitHub 基础指标 + Traffic/Release + Docker Hub + SSL/多端点健康 + 自定义业务指标。"""
+    """采集 GitHub 基础指标 + Traffic/Release + Docker Hub + SSL/多端点健康 + 一手业务注册/活跃指标。
+    当外部接口或只读库短暂抖动失败时，自动沿用上次有效快照数值，避免写入全 0 污染趋势图与实验裁决。
+    """
     cfg = tracking_config or {}
-    gh_data = {"stars": 0, "forks": 0, "open_issues": 0, "open_prs": 0, "license_spdx": ""}
+    gh_data = {
+        "stars": previous_snapshot.stars if previous_snapshot else 0,
+        "forks": previous_snapshot.forks if previous_snapshot else 0,
+        "open_issues": previous_snapshot.open_issues if previous_snapshot else 0,
+        "open_prs": previous_snapshot.open_prs if previous_snapshot else 0,
+        "license_spdx": previous_snapshot.license_spdx if previous_snapshot else "",
+    }
     extra: dict[str, Any] = {}
     if repo:
         try:
@@ -195,7 +206,19 @@ def collect_project_metrics(
                     "license_spdx": str((info.get("license") or {}).get("spdx_id") or ""),
                 }
             except Exception:
-                pass
+                extra["github_collect_error"] = "temporary_failure_carried_forward"
+                prev_extra = previous_snapshot.extra_metrics if previous_snapshot and isinstance(previous_snapshot.extra_metrics, dict) else {}
+                for gk in (
+                    "gh_views_14d",
+                    "gh_unique_visitors_14d",
+                    "gh_clones_14d",
+                    "gh_unique_cloners_14d",
+                    "gh_top_referrers",
+                    "latest_release_tag",
+                    "release_downloads_total",
+                ):
+                    if gk in prev_extra and gk not in extra:
+                        extra[gk] = prev_extra[gk]
 
     site_ok = True
     site_latency_ms = 0
@@ -221,21 +244,50 @@ def collect_project_metrics(
         if pulls is not None:
             extra["docker_pulls"] = pulls
 
-    custom_url = str(cfg.get("custom_metrics_url") or "").strip()
-    if custom_url:
-        try:
-            with httpx.Client(timeout=10.0, follow_redirects=True) as client:
-                r = client.get(custom_url)
-                if r.status_code == 200:
-                    payload = r.json()
-                    if isinstance(payload, dict):
-                        for k, v in payload.items():
-                            if isinstance(v, (int, float, str, bool)):
-                                extra[f"biz_{k}"] = v
-        except Exception as exc:
-            logger.debug("custom metrics fetch failed (%s): %s", custom_url, exc)
+    fp = collect_first_party_product_metrics(slug, cfg)
+    adapter_failed = bool(fp.get("_product_adapter_failed"))
+    exact_24h = bool(fp.get("_exact_24h"))
+    exact_7d = bool(fp.get("_exact_7d"))
+    no_product_source = not cfg.get("product_adapter") and not cfg.get("custom_metrics_url")
+    product_fields: dict[str, int] = {}
+    if adapter_failed and previous_snapshot is not None:
+        for k in FIRST_CLASS_METRIC_KEYS:
+            product_fields[k] = int(getattr(previous_snapshot, k, 0) or 0)
+        exact_24h = True
+        exact_7d = True
+        prev_extra = previous_snapshot.extra_metrics if isinstance(previous_snapshot.extra_metrics, dict) else {}
+        for bk, bv in prev_extra.items():
+            if bk.startswith("biz_") and bk not in extra:
+                extra[bk] = bv
+    else:
+        for k in FIRST_CLASS_METRIC_KEYS:
+            val = fp.get(k)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                product_fields[k] = max(0, int(val))
+            elif previous_snapshot is not None and no_product_source:
+                product_fields[k] = int(getattr(previous_snapshot, k, 0) or 0)
+            else:
+                product_fields[k] = 0
+        if previous_snapshot is not None and no_product_source:
+            exact_24h = True
+            exact_7d = True
+            prev_extra = previous_snapshot.extra_metrics if isinstance(previous_snapshot.extra_metrics, dict) else {}
+            for bk, bv in prev_extra.items():
+                if bk.startswith("biz_") and bk not in extra:
+                    extra[bk] = bv
 
-    return {**gh_data, "site_ok": site_ok, "site_latency_ms": site_latency_ms, "extra_metrics": extra}
+    if isinstance(fp.get("extra_metrics"), dict):
+        extra.update(fp["extra_metrics"])
+
+    return {
+        **gh_data,
+        **product_fields,
+        "site_ok": site_ok,
+        "site_latency_ms": site_latency_ms,
+        "extra_metrics": extra,
+        "_exact_24h": exact_24h,
+        "_exact_7d": exact_7d,
+    }
 
 
 def sync_project_prs_in_db(db: Session, project: Project) -> list[dict[str, str]]:

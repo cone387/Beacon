@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 import re
 import secrets
 from pathlib import Path
@@ -28,6 +30,8 @@ class Settings(BaseSettings):
     beacon_auto_collect_enabled: bool = True
     beacon_metric_interval_minutes: int = 360
     beacon_post_check_interval_minutes: int = 60
+    beacon_experiment_eval_interval_minutes: int = 120
+    beacon_product_db_urls_json: str = ""
 
     # Authentik / OIDC 统一登录配置（标准环境变量名）
     oidc_issuer: str = ""
@@ -79,6 +83,40 @@ class Settings(BaseSettings):
     @property
     def allowed_user_set(self) -> set[str]:
         return {u.strip().lower() for u in self.oidc_allowed_users.split(",") if u.strip()}
+
+    def resolved_product_db_url(self, slug: str) -> str:
+        """安全读取项目专属只读业务库连接串（仅来自环境变量或本地 .env，绝不落 Beacon 数据库或暴露给前端）。"""
+        key = re.sub(r"[^a-zA-Z0-9]+", "_", (slug or "").strip()).upper()
+        env_name = f"BEACON_PRODUCT_DB_{key}_URL" if key else ""
+        if env_name:
+            direct = os.environ.get(env_name, "").strip()
+            if direct:
+                return direct
+            env_file = ROOT_DIR / ".env"
+            if env_file.is_file():
+                try:
+                    for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+                        line = raw_line.strip()
+                        if not line or line.startswith("#") or "=" not in line:
+                            continue
+                        k, v = line.split("=", 1)
+                        if k.strip() == env_name:
+                            cleaned = v.strip().strip('"').strip("'")
+                            if cleaned:
+                                return cleaned
+                except Exception:
+                    pass
+        raw = self.beacon_product_db_urls_json.strip()
+        if raw:
+            try:
+                mapping = json.loads(raw)
+                if isinstance(mapping, dict):
+                    val = mapping.get(slug) or mapping.get(slug.lower()) or ""
+                    if isinstance(val, str) and val.strip():
+                        return val.strip()
+            except Exception:
+                pass
+        return ""
 
     def resolved_notify_config(self) -> dict[str, str]:
         cfg = {

@@ -20,6 +20,7 @@ class ProjectCreate(BaseModel):
     phase: str = "seed-launch"
     autonomy_mode: str = "autonomous_first"
     facts_md: str = ""
+    north_star_metric: str = "registered_users"
     tracking_config: dict[str, Any] = Field(default_factory=dict)
     seed_default_channels: bool = True
 
@@ -33,6 +34,7 @@ class ProjectUpdate(BaseModel):
     phase: str | None = None
     autonomy_mode: str | None = None
     facts_md: str | None = None
+    north_star_metric: str | None = None
     tracking_config: dict[str, Any] | None = None
     is_active: bool | None = None
     notify_enabled: bool | None = None
@@ -48,6 +50,7 @@ class ProjectSummary(OrmModel):
     demo_url: str
     phase: str
     autonomy_mode: str
+    north_star_metric: str = "registered_users"
     is_active: bool
     notify_enabled: bool = True
     created_at: datetime
@@ -55,15 +58,25 @@ class ProjectSummary(OrmModel):
     latest_stars: int = 0
     latest_open_issues: int = 0
     latest_site_ok: bool | None = None
+    latest_registered_users: int = 0
+    latest_new_users_7d: int = 0
+    latest_dau: int = 0
+    latest_wau: int = 0
+    latest_activated_users: int = 0
+    latest_paid_users: int = 0
+    latest_core_actions_7d: int = 0
     pending_actions_count: int = 0
     ready_channels_count: int = 0
     open_feedback_count: int = 0
     active_posts_count: int = 0
+    running_experiments_count: int = 0
+    playbook_count: int = 0
 
 
 class ProjectDetail(ProjectSummary):
     facts_md: str
     tracking_config: dict[str, Any] = Field(default_factory=dict)
+    product_db_connected: bool = False
 
 
 # --- Tasks ---
@@ -251,6 +264,14 @@ class MetricCreateIn(BaseModel):
     license_spdx: str = ""
     site_ok: bool = True
     site_latency_ms: int = 0
+    registered_users: int = 0
+    new_users_24h: int = 0
+    new_users_7d: int = 0
+    dau: int = 0
+    wau: int = 0
+    activated_users: int = 0
+    paid_users: int = 0
+    core_actions_7d: int = 0
     event_note: str = ""
     extra_metrics: dict[str, Any] = Field(default_factory=dict)
 
@@ -266,6 +287,14 @@ class MetricOut(OrmModel):
     license_spdx: str
     site_ok: bool
     site_latency_ms: int
+    registered_users: int = 0
+    new_users_24h: int = 0
+    new_users_7d: int = 0
+    dau: int = 0
+    wau: int = 0
+    activated_users: int = 0
+    paid_users: int = 0
+    core_actions_7d: int = 0
     event_note: str
     extra_metrics: dict[str, Any] = Field(default_factory=dict)
 
@@ -418,6 +447,148 @@ class NotificationTestIn(BaseModel):
 
 
 class ManualTriggerIn(BaseModel):
-    mode: str = Field(..., pattern=r"^(blitz|pulse|build|review|optimize_loop)$")
+    mode: str = Field(
+        ...,
+        pattern=r"^(blitz|pulse|build|review|optimize_loop|analyst|strategist|content|cro|community)$",
+    )
     focus: str = ""
+    title: str = ""
+
+
+# --- Growth Experiments & Strategy Playbook ---
+class ExperimentCreateIn(BaseModel):
+    code: str = ""
+    title: str = Field(..., min_length=1, max_length=240)
+    agent_role: str = Field(default="content", pattern=r"^(analyst|strategist|content|cro|community)$")
+    strategy_tag: str = Field(default="general", max_length=64)
+    hypothesis: str = Field(..., min_length=1)
+    execution_plan: str = ""
+    target_metric: str = Field(default="registered_users", max_length=48)
+    baseline_value: float | None = None
+    target_value: float = 0.0
+    observation_days: int = Field(default=7, ge=1, le=90)
+    linked_task_code: str = ""
+    linked_post_id: int | None = None
+    start_now: bool = False
+    dispatch_agent: bool = False
+
+
+class ExperimentUpdateIn(BaseModel):
+    title: str | None = None
+    agent_role: str | None = Field(default=None, pattern=r"^(analyst|strategist|content|cro|community)$")
+    strategy_tag: str | None = None
+    hypothesis: str | None = None
+    execution_plan: str | None = None
+    target_metric: str | None = None
+    target_value: float | None = None
+    observation_days: int | None = Field(default=None, ge=1, le=90)
+    status: str | None = Field(
+        default=None, pattern=r"^(proposed|running|evaluating|won|lost|mutated|cancelled)$"
+    )
+    verdict_summary: str | None = None
+    next_mutation: str | None = None
+    linked_task_code: str | None = None
+    linked_post_id: int | None = None
+
+
+class ExperimentStartIn(BaseModel):
+    dispatch_agent: bool = True
+    focus: str = ""
+
+
+class ExperimentEvaluateIn(BaseModel):
+    verdict: str | None = Field(default=None, pattern=r"^(won|lost|evaluating)$")
+    actual_value: float | None = None
+    verdict_summary: str = ""
+    next_mutation: str = ""
+    auto_record_memory: bool = True
+
+
+class ExperimentMutateIn(BaseModel):
+    title: str = Field(..., min_length=1, max_length=240)
+    strategy_tag: str = ""
+    hypothesis: str = Field(..., min_length=1)
+    execution_plan: str = ""
+    target_value: float | None = None
+    observation_days: int = Field(default=7, ge=1, le=90)
+    start_now: bool = True
+    dispatch_agent: bool = False
+
+
+class ExperimentOut(OrmModel):
+    id: int
+    project_id: int
+    code: str
+    title: str
+    agent_role: str
+    strategy_tag: str
+    hypothesis: str
+    execution_plan: str
+    target_metric: str
+    baseline_value: float
+    target_value: float
+    actual_value: float | None = None
+    live_metric_value: float = 0.0
+    progress_pct: int = 0
+    observation_days: int
+    status: str
+    verdict_summary: str
+    next_mutation: str
+    parent_experiment_id: int | None = None
+    linked_task_code: str
+    linked_post_id: int | None = None
+    started_at: datetime | None = None
+    evaluate_at: datetime | None = None
+    completed_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+    days_remaining: int = 0
+    is_due_for_eval: bool = False
+
+
+class StrategyMemoryCreateIn(BaseModel):
+    memory_type: str = Field(
+        default="winning_playbook", pattern=r"^(winning_playbook|anti_pattern|insight)$"
+    )
+    agent_role: str = Field(default="strategist", pattern=r"^(analyst|strategist|content|cro|community)$")
+    strategy_tag: str = Field(default="general", max_length=64)
+    title: str = Field(..., min_length=1, max_length=200)
+    content: str = Field(..., min_length=1)
+    evidence: str = ""
+    confidence: int = Field(default=3, ge=1, le=5)
+    source_experiment_code: str = ""
+
+
+class StrategyMemoryUpdateIn(BaseModel):
+    memory_type: str | None = Field(
+        default=None, pattern=r"^(winning_playbook|anti_pattern|insight)$"
+    )
+    strategy_tag: str | None = None
+    title: str | None = None
+    content: str | None = None
+    evidence: str | None = None
+    confidence: int | None = Field(default=None, ge=1, le=5)
+    is_active: bool | None = None
+
+
+class StrategyMemoryOut(OrmModel):
+    id: int
+    project_id: int
+    memory_type: str
+    agent_role: str
+    strategy_tag: str
+    title: str
+    content: str
+    evidence: str
+    confidence: int
+    source_experiment_code: str
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class AgentDispatchIn(BaseModel):
+    role: str = Field(..., pattern=r"^(analyst|strategist|content|cro|community)$")
+    focus: str = ""
+    experiment_code: str = ""
     title: str = ""

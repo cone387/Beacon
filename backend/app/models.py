@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -24,6 +24,7 @@ class Project(Base):
     phase: Mapped[str] = mapped_column(String(80), default="seed-launch", nullable=False)
     autonomy_mode: Mapped[str] = mapped_column(String(40), default="autonomous_first", nullable=False)
     facts_md: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    north_star_metric: Mapped[str] = mapped_column(String(48), default="registered_users", nullable=False)
     tracking_config: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     notify_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -36,6 +37,8 @@ class Project(Base):
     metrics: Mapped[list["MetricSnapshot"]] = relationship(back_populates="project", cascade="all, delete-orphan")
     feedbacks: Mapped[list["FeedbackEntry"]] = relationship(back_populates="project", cascade="all, delete-orphan")
     posts: Mapped[list["PublishedPost"]] = relationship(back_populates="project", cascade="all, delete-orphan")
+    experiments: Mapped[list["GrowthExperiment"]] = relationship(back_populates="project", cascade="all, delete-orphan")
+    memories: Mapped[list["StrategyMemory"]] = relationship(back_populates="project", cascade="all, delete-orphan")
 
 
 class TaskItem(Base):
@@ -128,6 +131,14 @@ class MetricSnapshot(Base):
     license_spdx: Mapped[str] = mapped_column(String(32), default="", nullable=False)
     site_ok: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     site_latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    registered_users: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    new_users_24h: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    new_users_7d: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    dau: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    wau: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    activated_users: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    paid_users: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    core_actions_7d: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     event_note: Mapped[str] = mapped_column(String(200), default="", nullable=False)
     extra_metrics: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
 
@@ -200,6 +211,64 @@ class PostMetricSnapshot(Base):
     extra_data: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
 
     post: Mapped["PublishedPost"] = relationship(back_populates="snapshots")
+
+
+class GrowthExperiment(Base):
+    __tablename__ = "growth_experiments"
+    __table_args__ = (UniqueConstraint("project_id", "code", name="uq_experiment_project_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False)
+    code: Mapped[str] = mapped_column(String(32), nullable=False)  # EXP-1, EXP-2
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    agent_role: Mapped[str] = mapped_column(
+        String(32), default="content", nullable=False
+    )  # analyst | strategist | content | cro | community
+    strategy_tag: Mapped[str] = mapped_column(String(64), default="general", nullable=False)
+    hypothesis: Mapped[str] = mapped_column(Text, nullable=False)
+    execution_plan: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    target_metric: Mapped[str] = mapped_column(String(48), default="registered_users", nullable=False)
+    baseline_value: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    target_value: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    actual_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    observation_days: Mapped[int] = mapped_column(Integer, default=7, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), default="proposed", nullable=False
+    )  # proposed | running | evaluating | won | lost | mutated | cancelled
+    verdict_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    next_mutation: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    parent_experiment_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    linked_task_code: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    linked_post_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    evaluate_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    project: Mapped["Project"] = relationship(back_populates="experiments")
+
+
+class StrategyMemory(Base):
+    __tablename__ = "strategy_memories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False)
+    memory_type: Mapped[str] = mapped_column(
+        String(32), default="winning_playbook", nullable=False
+    )  # winning_playbook | anti_pattern | insight
+    agent_role: Mapped[str] = mapped_column(String(32), default="strategist", nullable=False)
+    strategy_tag: Mapped[str] = mapped_column(String(64), default="general", nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    confidence: Mapped[int] = mapped_column(Integer, default=3, nullable=False)  # 1..5
+    source_experiment_code: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    project: Mapped["Project"] = relationship(back_populates="memories")
 
 
 class NotificationSetting(Base):

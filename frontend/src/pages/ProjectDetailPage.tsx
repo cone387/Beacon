@@ -5,7 +5,6 @@ import {
   Archive,
   ArrowLeft,
   ArrowRightCircle,
-  BarChart3,
   Bell,
   BellOff,
   Check,
@@ -14,9 +13,11 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  CreditCard,
   ExternalLink,
   EyeOff,
   FileText,
+  FlaskConical,
   GitPullRequest,
   Globe,
   MessageSquare,
@@ -30,33 +31,40 @@ import {
   Settings2,
   Star,
   Trash2,
-  X,
+  Users,
   Zap,
 } from 'lucide-react'
 import { api } from '../api/client'
+import { ExperimentsPanel } from '../components/ExperimentsPanel'
 import { MetricChart } from '../components/MetricChart'
+import { ModalFrame } from '../components/ModalFrame'
 import { PostsTrackingPanel, buildClientUtmUrl } from '../components/PostsTrackingPanel'
 import {
   formatAutonomy,
   formatChannelMode,
   formatChannelStatus,
   formatFeedbackCategory,
+  formatMetricKey,
   formatPhase,
+  formatResolvedVia,
   formatTaskStatus,
 } from '../utils/labels'
 import type {
+  AgentBottleneck,
   ApprovalAction,
   ChannelItem,
   FeedbackEntry,
   FeedbackStatus,
+  GrowthExperiment,
   ManualTriggerMode,
   MetricSnapshot,
   ProjectDetail,
   PublishedPost,
+  StrategyMemory,
   TaskItem,
 } from '../types'
 
-type TabKey = 'board' | 'posts' | 'approvals' | 'channels' | 'feedback' | 'facts'
+type TabKey = 'board' | 'experiments' | 'posts' | 'approvals' | 'channels' | 'feedback' | 'facts'
 type FeedbackFilter = 'open' | 'triaged' | 'resolved' | 'ignored' | 'all'
 
 const ARCHIVED_TASK_STATUSES = new Set(['merged', 'done', 'deferred', 'closed'])
@@ -110,6 +118,9 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
   const [metrics, setMetrics] = useState<MetricSnapshot[]>([])
   const [feedback, setFeedback] = useState<FeedbackEntry[]>([])
   const [posts, setPosts] = useState<PublishedPost[]>([])
+  const [experiments, setExperiments] = useState<GrowthExperiment[]>([])
+  const [memories, setMemories] = useState<StrategyMemory[]>([])
+  const [bottlenecks, setBottlenecks] = useState<AgentBottleneck[]>([])
   const [tab, setTab] = useState<TabKey>('board')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -173,10 +184,11 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
   const [showBizMetricModal, setShowBizMetricModal] = useState(false)
   const [bizForm, setBizForm] = useState({
     event_note: '',
-    uv: '',
-    signups: '',
+    registered_users: '',
+    wau: '',
     dau: '',
-    paid: '',
+    activated_users: '',
+    paid_users: '',
     customKey: '',
     customVal: '',
   })
@@ -184,6 +196,8 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
   // Facts & tracking config
   const [factsDraft, setFactsDraft] = useState('')
   const [trackingForm, setTrackingForm] = useState({
+    north_star_metric: 'registered_users',
+    product_adapter: '',
     auto_collect_enabled: true,
     docker_hub_repo: '',
     extra_health_urls_text: '',
@@ -193,14 +207,14 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
 
   // Manual trigger modal
   const [showRunModal, setShowRunModal] = useState(false)
-  const [runMode, setRunMode] = useState<ManualTriggerMode>('blitz')
+  const [runMode, setRunMode] = useState<ManualTriggerMode>('strategist')
   const [runFocus, setRunFocus] = useState('')
 
   const load = useCallback(async () => {
     if (!slug) return
     setLoading(true)
     try {
-      const [detail, t, c, a, m, f, ps] = await Promise.all([
+      const [detail, t, c, a, m, f, ps, exps, mems, ctx] = await Promise.all([
         api.getProject(slug),
         api.listTasks(slug),
         api.listChannels(slug),
@@ -208,11 +222,16 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         api.listMetrics(slug),
         api.listFeedback(slug),
         api.listPosts(slug),
+        api.listExperiments(slug),
+        api.listMemories(slug),
+        api.getAgentContext(slug),
       ])
       setProject(detail)
       setFactsDraft(detail.facts_md)
       const cfg = detail.tracking_config || {}
       setTrackingForm({
+        north_star_metric: detail.north_star_metric || 'registered_users',
+        product_adapter: String(cfg.product_adapter || ''),
         auto_collect_enabled: cfg.auto_collect_enabled !== false,
         docker_hub_repo: String(cfg.docker_hub_repo || ''),
         extra_health_urls_text: Array.isArray(cfg.extra_health_urls) ? cfg.extra_health_urls.join('\n') : '',
@@ -225,6 +244,9 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
       setMetrics(m)
       setFeedback(f)
       setPosts(ps)
+      setExperiments(exps)
+      setMemories(mems)
+      setBottlenecks(ctx.bottlenecks || [])
     } catch (e) {
       onToast(`加载项目失败: ${(e as Error).message}`)
     } finally {
@@ -327,7 +349,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
       await api.runTask(slug, t.id)
       await load()
       onGlobalChange()
-      onToast(`已一键派发 ${t.code}，本机 Runner 将在 1 分钟内认领执行`)
+      onToast(`已一键派发 ${t.code}，本机执行器将在 1 分钟内认领执行`)
     } catch (err) {
       onToast(`派发失败: ${(err as Error).message}`)
     } finally {
@@ -489,8 +511,10 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         .map((s) => s.trim())
         .filter(Boolean)
       await api.updateProject(slug, {
+        north_star_metric: trackingForm.north_star_metric,
         tracking_config: {
           auto_collect_enabled: trackingForm.auto_collect_enabled,
+          product_adapter: trackingForm.product_adapter.trim(),
           docker_hub_repo: trackingForm.docker_hub_repo.trim(),
           extra_health_urls: extraUrls,
           custom_metrics_url: trackingForm.custom_metrics_url.trim(),
@@ -512,10 +536,6 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
     try {
       const latest = metrics[metrics.length - 1]
       const extra: Record<string, unknown> = { ...(latest?.extra_metrics || {}) }
-      if (bizForm.uv.trim()) extra.biz_uv = Number(bizForm.uv) || bizForm.uv.trim()
-      if (bizForm.signups.trim()) extra.biz_注册数 = Number(bizForm.signups) || bizForm.signups.trim()
-      if (bizForm.dau.trim()) extra.biz_DAU = Number(bizForm.dau) || bizForm.dau.trim()
-      if (bizForm.paid.trim()) extra.biz_付费转化 = Number(bizForm.paid) || bizForm.paid.trim()
       if (bizForm.customKey.trim() && bizForm.customVal.trim()) {
         extra[`biz_${bizForm.customKey.trim()}`] = Number(bizForm.customVal) || bizForm.customVal.trim()
       }
@@ -524,14 +544,37 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         forks: latest?.forks || 0,
         open_issues: latest?.open_issues || 0,
         open_prs: latest?.open_prs || 0,
+        license_spdx: latest?.license_spdx || '',
         site_ok: latest?.site_ok ?? true,
         site_latency_ms: latest?.site_latency_ms || 0,
+        registered_users: bizForm.registered_users.trim()
+          ? Number(bizForm.registered_users) || 0
+          : latest?.registered_users || 0,
+        new_users_24h: latest?.new_users_24h || 0,
+        new_users_7d: latest?.new_users_7d || 0,
+        wau: bizForm.wau.trim() ? Number(bizForm.wau) || 0 : latest?.wau || 0,
+        dau: bizForm.dau.trim() ? Number(bizForm.dau) || 0 : latest?.dau || 0,
+        activated_users: bizForm.activated_users.trim()
+          ? Number(bizForm.activated_users) || 0
+          : latest?.activated_users || 0,
+        paid_users: bizForm.paid_users.trim() ? Number(bizForm.paid_users) || 0 : latest?.paid_users || 0,
+        core_actions_7d: latest?.core_actions_7d || 0,
         event_note: bizForm.event_note.trim(),
         extra_metrics: extra,
       })
       setShowBizMetricModal(false)
-      setBizForm({ event_note: '', uv: '', signups: '', dau: '', paid: '', customKey: '', customVal: '' })
+      setBizForm({
+        event_note: '',
+        registered_users: '',
+        wau: '',
+        dau: '',
+        activated_users: '',
+        paid_users: '',
+        customKey: '',
+        customVal: '',
+      })
       await load()
+      onGlobalChange()
       onToast('已录入最新业务指标快照')
     } catch (err) {
       onToast(`录入失败: ${(err as Error).message}`)
@@ -568,7 +611,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
   const handleCopyLoopPrompt = async () => {
     try {
       await navigator.clipboard.writeText(buildOptimizeLoopPrompt())
-      onToast('已复制项目优化 Loop Prompt，可直接粘贴到对话运行')
+      onToast('已复制项目优化提示词，可直接粘贴到对话运行')
     } catch {
       onToast('复制失败，请检查浏览器剪贴板权限')
     }
@@ -583,7 +626,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
       setRunFocus('')
       await load()
       setTab('approvals')
-      onToast(`已派发「${act.title}」，本机 Runner 将在 1 分钟内自动认领执行`)
+      onToast(`已派发「${act.title}」，本机执行器将在 1 分钟内自动认领执行`)
     } catch (err) {
       onToast(`触发失败: ${(err as Error).message}`)
     } finally {
@@ -887,23 +930,60 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      {/* KPI Strip: First-Party Product Metrics + Growth Engine Status */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>GitHub Stars</span>
-            <Star className="h-3.5 w-3.5 text-amber-500" />
+            <span>注册用户</span>
+            <Users className="h-3.5 w-3.5 text-indigo-600" />
           </div>
-          <div className="mt-1.5 text-2xl font-bold">{project.latest_stars}</div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="text-2xl font-bold">{project.latest_registered_users}</span>
+            {project.latest_new_users_7d > 0 && (
+              <span className="text-xs font-medium text-emerald-600">+{project.latest_new_users_7d} /7d</span>
+            )}
+          </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>追踪中帖子</span>
-            <BarChart3 className="h-3.5 w-3.5 text-sky-600" />
+            <span>7日活跃 / 激活</span>
+            <Activity className="h-3.5 w-3.5 text-sky-600" />
           </div>
-          <div className="mt-1.5 text-2xl font-bold">
-            {activePostsCount}
-            <span className="ml-1 text-xs font-normal text-slate-400">/ {posts.length}</span>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="text-2xl font-bold">{project.latest_wau}</span>
+            {project.latest_activated_users > 0 && (
+              <span className="text-xs text-slate-400">激活 {project.latest_activated_users}</span>
+            )}
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>运行中实验</span>
+            <FlaskConical className="h-3.5 w-3.5 text-indigo-600" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="text-2xl font-bold">{project.running_experiments_count}</span>
+            {project.playbook_count > 0 && (
+              <span className="text-xs text-slate-400">{project.playbook_count} 策略</span>
+            )}
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>{project.latest_paid_users > 0 ? '付费用户' : 'GitHub Stars'}</span>
+            {project.latest_paid_users > 0 ? (
+              <CreditCard className="h-3.5 w-3.5 text-emerald-600" />
+            ) : (
+              <Star className="h-3.5 w-3.5 text-amber-500" />
+            )}
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="text-2xl font-bold">
+              {project.latest_paid_users > 0 ? project.latest_paid_users : project.latest_stars}
+            </span>
+            {project.latest_paid_users > 0 && project.latest_stars > 0 && (
+              <span className="text-xs text-slate-400">★ {project.latest_stars}</span>
+            )}
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
@@ -915,18 +995,8 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>可发布渠道</span>
-            <Zap className="h-3.5 w-3.5 text-emerald-600" />
-          </div>
-          <div className="mt-1.5 text-2xl font-bold">
-            {project.ready_channels_count}
-            <span className="ml-1 text-xs font-normal text-slate-400">/ {channels.length}</span>
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <div className="flex items-center justify-between text-xs text-slate-500">
             <span>官网状态</span>
-            <Activity className="h-3.5 w-3.5 text-indigo-600" />
+            <Zap className="h-3.5 w-3.5 text-emerald-600" />
           </div>
           <div className="mt-1.5 text-lg font-bold">
             {project.latest_site_ok === null ? '未检测' : project.latest_site_ok ? '200 正常' : '异常'}
@@ -939,6 +1009,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         {(
           [
             ['board', '概览与任务'],
+            ['experiments', `增长实验与策略 (${project.running_experiments_count})`],
             ['channels', `推广渠道 (${channels.length})`],
             ['posts', `发帖效果 (${activePostsCount})`],
             ['approvals', `确认与执行 (${pendingActions.length})`],
@@ -963,8 +1034,18 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
       {tab === 'board' && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-slate-200 bg-white p-4">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700">增长趋势与核心数据</span>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-slate-700">增长趋势与核心数据</span>
+                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] text-indigo-700">
+                  北极星：{formatMetricKey(project.north_star_metric)}
+                </span>
+                {project.product_db_connected && (
+                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] text-emerald-700">
+                    已直连业务只读库
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setShowBizMetricModal(true)}
@@ -973,7 +1054,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                 <Plus className="h-3 w-3" /> 补录业务指标
               </button>
             </div>
-            <MetricChart data={metrics} />
+            <MetricChart key={project.slug} data={metrics} defaultMetric={project.north_star_metric} />
           </div>
           <div className="grid gap-4 md:grid-cols-2">
             {[
@@ -1040,9 +1121,39 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
         </div>
       )}
 
+      {/* Tab: Multi-Agent Growth Experiments & Strategy Playbook */}
+      {tab === 'experiments' && (
+        <ExperimentsPanel
+          key={project.slug}
+          slug={slug}
+          northStarMetric={project.north_star_metric || 'registered_users'}
+          currentNorthStarValue={
+            project.north_star_metric === 'new_users_7d'
+              ? project.latest_new_users_7d
+              : project.north_star_metric === 'wau'
+                ? project.latest_wau
+                : project.north_star_metric === 'activated_users'
+                  ? project.latest_activated_users
+                  : project.north_star_metric === 'paid_users'
+                    ? project.latest_paid_users
+                    : project.north_star_metric === 'stars'
+                      ? project.latest_stars
+                      : project.latest_registered_users
+          }
+          experiments={experiments}
+          memories={memories}
+          bottlenecks={bottlenecks}
+          busy={busy}
+          setBusy={setBusy}
+          onReload={load}
+          onToast={onToast}
+        />
+      )}
+
       {/* Tab 2: Posts Content Tracking */}
       {tab === 'posts' && (
         <PostsTrackingPanel
+          key={project.slug}
           slug={slug}
           homepageUrl={String(project.tracking_config?.utm_base_url || project.homepage_url || '')}
           channels={channels}
@@ -1117,18 +1228,20 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                         {(DISPATCH_BADGE[a.dispatch_status] || DISPATCH_BADGE.none).label}
                         {a.dispatch_status === 'running' && a.dispatch_runner ? ` (${a.dispatch_runner})` : ''}
                       </span>
-                      <span className="text-slate-400">来源：{a.resolved_via || 'unknown'}</span>
+                      <span className="text-slate-400">来源：{formatResolvedVia(a.resolved_via)}</span>
                       {a.resolved_at && <span className="text-slate-400">{new Date(a.resolved_at).toLocaleString()}</span>}
-                      {a.dispatch_status !== 'queued' && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleRequeueAction(a)}
-                          className="ml-auto rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                        >
-                          重试执行
-                        </button>
-                      )}
+                      {a.dispatch_status !== 'queued' &&
+                        a.dispatch_status !== 'running' &&
+                        !['defer', 'reject', 'skip', 'pause', 'cancel'].includes(a.choice) && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleRequeueAction(a)}
+                            className="ml-auto rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                          >
+                            重试执行
+                          </button>
+                        )}
                     </div>
                     {(a.execution_result || a.execution_url) && (
                       <div className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs text-slate-600">
@@ -1446,7 +1559,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <FileText className="h-4 w-4 text-indigo-600" />
-                产品资料库 (`facts.md`，确保对外文案准确不夸大)
+                产品资料库（确保对外文案准确不夸大）
               </div>
               <button
                 type="button"
@@ -1492,6 +1605,47 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
             </label>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block text-xs text-slate-600">
+                <span className="mb-1 block font-medium">项目北极星指标（默认主趋势图与实验绑定目标）</span>
+                <select
+                  value={trackingForm.north_star_metric}
+                  onChange={(e) => setTrackingForm({ ...trackingForm, north_star_metric: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
+                >
+                  <option value="registered_users">总注册用户</option>
+                  <option value="wau">7日活跃 (WAU)</option>
+                  <option value="activated_users">已激活用户</option>
+                  <option value="paid_users">付费 / Pro 用户</option>
+                  <option value="stars">GitHub Stars</option>
+                </select>
+              </label>
+              <div className="block text-xs text-slate-600">
+                <span className="mb-1 block font-medium">
+                  第一方业务库直连{project.product_db_connected ? '（已连通只读库）' : ''}
+                </span>
+                <div className="inline-flex w-full rounded-lg bg-slate-100 p-0.5 text-xs">
+                  {(
+                    [
+                      ['', '不直连'],
+                      ['simmer_pg', 'Simmer 只读库'],
+                      ['bbtalk_pg', 'BBTalk 只读库'],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val || 'none'}
+                      type="button"
+                      onClick={() => setTrackingForm({ ...trackingForm, product_adapter: val })}
+                      className={`flex-1 rounded-md py-1.5 font-medium transition ${
+                        trackingForm.product_adapter === val
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="block text-xs text-slate-600">
                 <span className="mb-1 block font-medium">Docker Hub 镜像名（可选，自动统计 Pulls）</span>
                 <input
                   value={trackingForm.docker_hub_repo}
@@ -1535,9 +1689,27 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
 
       {/* Modal: New Task */}
       {showNewTask && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <form onSubmit={handleCreateTask} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
-            <h2 className="text-base font-semibold">新建任务</h2>
+        <ModalFrame title="新建任务" onClose={() => setShowNewTask(false)}>
+          <form onSubmit={handleCreateTask} className="space-y-3">
+            <div className="inline-flex w-full rounded-lg bg-slate-100 p-0.5 text-xs">
+              {(
+                [
+                  ['engineering', '产品与代码优化'],
+                  ['growth', '推广与发布计划'],
+                ] as const
+              ).map(([laneKey, label]) => (
+                <button
+                  key={laneKey}
+                  type="button"
+                  onClick={() => setNewTask({ ...newTask, lane: laneKey })}
+                  className={`flex-1 rounded-md py-1.5 font-medium transition ${
+                    newTask.lane === laneKey ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <div className="grid grid-cols-2 gap-2">
               <input
                 required
@@ -1546,24 +1718,6 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                 onChange={(e) => setNewTask({ ...newTask, code: e.target.value })}
                 className="rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
               />
-              <select
-                value={newTask.lane}
-                onChange={(e) => setNewTask({ ...newTask, lane: e.target.value as 'engineering' | 'growth' })}
-                className="rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
-              >
-                <option value="engineering">产品与代码优化</option>
-                <option value="growth">推广与发布计划</option>
-              </select>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={newTask.tier}
-                onChange={(e) => setNewTask({ ...newTask, tier: Number(e.target.value) })}
-                className="rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
-              >
-                <option value={1}>自动执行（直接提 PR/发文）</option>
-                <option value={2}>需先确认（先出方案确认）</option>
-              </select>
               <input
                 type="number"
                 min={1}
@@ -1573,6 +1727,25 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                 placeholder="优先级 (1 最高)"
                 className="rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
               />
+            </div>
+            <div className="inline-flex w-full rounded-lg bg-slate-100 p-0.5 text-xs">
+              {(
+                [
+                  [1, '自动执行（直接提 PR/发文）'],
+                  [2, '需先确认（先出方案确认）'],
+                ] as const
+              ).map(([tierVal, label]) => (
+                <button
+                  key={tierVal}
+                  type="button"
+                  onClick={() => setNewTask({ ...newTask, tier: tierVal })}
+                  className={`flex-1 rounded-md py-1.5 font-medium transition ${
+                    newTask.tier === tierVal ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
             <input
               required
@@ -1603,48 +1776,44 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               </button>
             </div>
           </form>
-        </div>
+        </ModalFrame>
       )}
 
       {/* Modal: Edit Task */}
       {editTask && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <form onSubmit={handleSaveEditTask} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">编辑任务 · {editTask.code}</h2>
-              <button type="button" onClick={() => setEditTask(null)} className="text-slate-400 hover:text-slate-700">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+        <ModalFrame title={`编辑任务 · ${editTask.code}`} onClose={() => setEditTask(null)}>
+          <form onSubmit={handleSaveEditTask} className="space-y-3">
             <input
               required
               value={editTask.title}
               onChange={(e) => setEditTask({ ...editTask, title: e.target.value })}
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
             />
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               <select
                 value={editTask.status}
                 onChange={(e) => setEditTask({ ...editTask, status: e.target.value })}
                 className="rounded-lg border border-slate-200 px-2.5 py-2 text-base sm:text-sm"
               >
-                <option value="pending">pending</option>
-                <option value="approved">approved</option>
-                <option value="in_progress">in_progress</option>
-                <option value="pr_opened">pr_opened</option>
-                <option value="merged">merged</option>
-                <option value="done">done</option>
-                <option value="deferred">deferred</option>
-                <option value="closed">closed</option>
-                <option value="backlog">backlog</option>
-              </select>
-              <select
-                value={editTask.tier}
-                onChange={(e) => setEditTask({ ...editTask, tier: Number(e.target.value) })}
-                className="rounded-lg border border-slate-200 px-2.5 py-2 text-base sm:text-sm"
-              >
-                <option value={1}>Tier 1</option>
-                <option value={2}>Tier 2</option>
+                {[
+                  'pending',
+                  'awaiting_approval',
+                  'approved',
+                  'in_progress',
+                  'draft_ready',
+                  'pr_opened',
+                  'merging',
+                  'merged',
+                  'done',
+                  'deferred',
+                  'closed',
+                  'backlog',
+                ].map((st) => (
+                    <option key={st} value={st}>
+                      {formatTaskStatus(st)}
+                    </option>
+                  ),
+                )}
               </select>
               <input
                 type="number"
@@ -1652,8 +1821,28 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                 max={99}
                 value={editTask.priority}
                 onChange={(e) => setEditTask({ ...editTask, priority: Number(e.target.value) || 5 })}
+                placeholder="优先级"
                 className="rounded-lg border border-slate-200 px-2.5 py-2 text-base sm:text-sm"
               />
+            </div>
+            <div className="inline-flex w-full rounded-lg bg-slate-100 p-0.5 text-xs">
+              {(
+                [
+                  [1, '自动执行'],
+                  [2, '需先确认'],
+                ] as const
+              ).map(([tierVal, label]) => (
+                <button
+                  key={tierVal}
+                  type="button"
+                  onClick={() => setEditTask({ ...editTask, tier: tierVal })}
+                  className={`flex-1 rounded-md py-1.5 font-medium transition ${
+                    editTask.tier === tierVal ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
             <input
               placeholder="关联 PR URL"
@@ -1677,43 +1866,60 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               </button>
             </div>
           </form>
-        </div>
+        </ModalFrame>
       )}
 
       {/* Modal: Promote Feedback to Task */}
       {promoteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <form onSubmit={handlePromoteFeedback} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">将反馈转为待办任务</h2>
-              <button type="button" onClick={() => setPromoteTarget(null)} className="text-slate-400 hover:text-slate-700">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+        <ModalFrame title="将反馈转为待办任务" onClose={() => setPromoteTarget(null)}>
+          <form onSubmit={handlePromoteFeedback} className="space-y-3">
             <p className="rounded-lg bg-slate-50 p-2.5 text-xs text-slate-600">{promoteTarget.content}</p>
-            <div className="grid grid-cols-3 gap-2">
-              <select
-                value={promoteForm.lane}
-                onChange={(e) => setPromoteForm({ ...promoteForm, lane: e.target.value as 'engineering' | 'growth' })}
-                className="rounded-lg border border-slate-200 px-2.5 py-2 text-base sm:text-sm"
-              >
-                <option value="engineering">产品与代码优化</option>
-                <option value="growth">推广与发布计划</option>
-              </select>
-              <select
-                value={promoteForm.tier}
-                onChange={(e) => setPromoteForm({ ...promoteForm, tier: Number(e.target.value) })}
-                className="rounded-lg border border-slate-200 px-2.5 py-2 text-base sm:text-sm"
-              >
-                <option value={1}>自动执行</option>
-                <option value={2}>需先确认</option>
-              </select>
+            <div className="inline-flex w-full rounded-lg bg-slate-100 p-0.5 text-xs">
+              {(
+                [
+                  ['engineering', '产品与代码优化'],
+                  ['growth', '推广与发布计划'],
+                ] as const
+              ).map(([laneKey, label]) => (
+                <button
+                  key={laneKey}
+                  type="button"
+                  onClick={() => setPromoteForm({ ...promoteForm, lane: laneKey })}
+                  className={`flex-1 rounded-md py-1.5 font-medium transition ${
+                    promoteForm.lane === laneKey ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-[1fr_96px] gap-2">
+              <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs">
+                {(
+                  [
+                    [1, '自动执行'],
+                    [2, '需先确认'],
+                  ] as const
+                ).map(([tierVal, label]) => (
+                  <button
+                    key={tierVal}
+                    type="button"
+                    onClick={() => setPromoteForm({ ...promoteForm, tier: tierVal })}
+                    className={`flex-1 rounded-md py-1.5 font-medium transition ${
+                      promoteForm.tier === tierVal ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <input
                 type="number"
                 min={1}
                 max={99}
                 value={promoteForm.priority}
                 onChange={(e) => setPromoteForm({ ...promoteForm, priority: Number(e.target.value) || 5 })}
+                placeholder="优先级"
                 className="rounded-lg border border-slate-200 px-2.5 py-2 text-base sm:text-sm"
               />
             </div>
@@ -1745,43 +1951,53 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               </button>
             </div>
           </form>
-        </div>
+        </ModalFrame>
       )}
 
       {/* Modal: Record Custom Business Metrics */}
       {showBizMetricModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <form onSubmit={handleRecordBizMetrics} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">补录业务转化指标 · {project.name}</h2>
-              <button type="button" onClick={() => setShowBizMetricModal(false)} className="text-slate-400 hover:text-slate-700">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+        <ModalFrame title={`补录业务转化指标 · ${project.name}`} onClose={() => setShowBizMetricModal(false)}>
+          <form onSubmit={handleRecordBizMetrics} className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
               <input
-                placeholder="官网 UV（如 320）"
-                value={bizForm.uv}
-                onChange={(e) => setBizForm({ ...bizForm, uv: e.target.value })}
+                type="number"
+                min={0}
+                placeholder="总注册用户（如 28）"
+                value={bizForm.registered_users}
+                onChange={(e) => setBizForm({ ...bizForm, registered_users: e.target.value })}
                 className="rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
               />
               <input
-                placeholder="注册数（如 28）"
-                value={bizForm.signups}
-                onChange={(e) => setBizForm({ ...bizForm, signups: e.target.value })}
+                type="number"
+                min={0}
+                placeholder="7日活跃（如 15）"
+                value={bizForm.wau}
+                onChange={(e) => setBizForm({ ...bizForm, wau: e.target.value })}
                 className="rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
               />
               <input
-                placeholder="DAU / WAU（如 45）"
+                type="number"
+                min={0}
+                placeholder="日活（如 6）"
                 value={bizForm.dau}
                 onChange={(e) => setBizForm({ ...bizForm, dau: e.target.value })}
                 className="rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
               />
               <input
-                placeholder="付费 / 兑换转化（如 5）"
-                value={bizForm.paid}
-                onChange={(e) => setBizForm({ ...bizForm, paid: e.target.value })}
+                type="number"
+                min={0}
+                placeholder="已激活用户（如 18）"
+                value={bizForm.activated_users}
+                onChange={(e) => setBizForm({ ...bizForm, activated_users: e.target.value })}
                 className="rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
+              />
+              <input
+                type="number"
+                min={0}
+                placeholder="付费用户（如 5）"
+                value={bizForm.paid_users}
+                onChange={(e) => setBizForm({ ...bizForm, paid_users: e.target.value })}
+                className="col-span-2 rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
               />
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -1799,7 +2015,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               />
             </div>
             <input
-              placeholder="事件备注（可选，显示在趋势图锚点）"
+              placeholder="事件备注（可选，显示在趋势图节点）"
               value={bizForm.event_note}
               onChange={(e) => setBizForm({ ...bizForm, event_note: e.target.value })}
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
@@ -1813,35 +2029,27 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               </button>
             </div>
           </form>
-        </div>
+        </ModalFrame>
       )}
 
-      {/* Modal: Manual Trigger & Copy Loop Prompt */}
+      {/* Modal: Manual Trigger & Copy Prompt */}
       {showRunModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm">
-          <form onSubmit={handleTriggerRun} className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-xl">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900">运行 Agent · {project.name}</h2>
-                <p className="text-xs text-slate-500">提交后 1 分钟内由本机自动认领执行并推送结果</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowRunModal(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
+        <ModalFrame
+          title={`运行 Agent · ${project.name}`}
+          subtitle="提交后 1 分钟内由本机自动认领执行并推送结果"
+          maxWidthClass="max-w-lg"
+          onClose={() => setShowRunModal(false)}
+        >
+          <form onSubmit={handleTriggerRun} className="space-y-4">
             <div className="grid grid-cols-2 gap-2">
               {(
                 [
-                  ['blitz', '🔥 集中铺量冲刺', '批量推进所有可用推广渠道，加快上线曝光'],
-                  ['optimize_loop', '🚀 一键产品优化', '盘点项目痛点 → 选最高 ROI → 改代码提 PR'],
-                  ['build', '🛠 代码优化提 PR', '认领产品与代码优化列表中的高优任务提 PR'],
-                  ['pulse', '📡 日常巡检与发帖', '采集指标、整理反馈并推进下一批可用渠道'],
-                  ['review', '📊 数据复盘与排期', '复盘效果归因并调整后续产品与推广排期'],
+                  ['strategist', '策略与实验官', '裁决到期实验、更新有效打法与避坑库，立项下轮实验'],
+                  ['analyst', '指标与归因分析', '采一手注册/活跃/发帖数据，定位最大漏斗短板'],
+                  ['content', '多策略内容分发', '按实验流派与有效打法生产差异化内容并推进分发'],
+                  ['cro', '漏斗工程优化', '针对数据证明漏水的注册/激活卡点切分支提 PR'],
+                  ['community', '互动与口碑运营', '追踪评论与反馈、起草回复并聚类高频痛点'],
+                  ['optimize_loop', '一键产品优化', '全链路盘点痛点 → 选最高 ROI → 改代码提 PR'],
                 ] as const
               ).map(([modeKey, label, desc]) => (
                 <button
@@ -1849,8 +2057,6 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                   type="button"
                   onClick={() => setRunMode(modeKey)}
                   className={`rounded-xl border p-3 text-left transition ${
-                    modeKey === 'blitz' ? 'col-span-2 ' : ''
-                  }${
                     runMode === modeKey
                       ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500'
                       : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
@@ -1868,7 +2074,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               </label>
               <textarea
                 rows={3}
-                placeholder="例如：优先排查官网转化漏斗 / 补齐 ARM64 Docker 构建 / 优先推进 Linux.do 渠道..."
+                placeholder="例如：优先排查官网转化漏斗 / 针对注册低激活做新手引导优化..."
                 value={runFocus}
                 onChange={(e) => setRunFocus(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-xs"
@@ -1882,7 +2088,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
               >
                 <Copy className="h-3.5 w-3.5" />
-                复制 Loop Prompt
+                复制优化提示词
               </button>
               <div className="flex items-center gap-2">
                 <button
@@ -1903,19 +2109,13 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               </div>
             </div>
           </form>
-        </div>
+        </ModalFrame>
       )}
 
       {/* Modal: New Channel */}
       {showNewChannel && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <form onSubmit={handleCreateChannel} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">新增推广渠道</h2>
-              <button type="button" onClick={() => setShowNewChannel(false)} className="text-slate-400 hover:text-slate-700">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+        <ModalFrame title="新增推广渠道" onClose={() => setShowNewChannel(false)}>
+          <form onSubmit={handleCreateChannel} className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
               <input
                 required
@@ -1947,15 +2147,26 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               onChange={(e) => setNewChannel({ ...newChannel, url: e.target.value })}
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
             />
-            <select
-              value={newChannel.mode}
-              onChange={(e) => setNewChannel({ ...newChannel, mode: e.target.value })}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm"
-            >
-              <option value="autonomous_browser_with_handoff">浏览器自动发布</option>
-              <option value="autonomous_github_api">GitHub 自动提交</option>
-              <option value="manual">手动发布</option>
-            </select>
+            <div className="inline-flex w-full rounded-lg bg-slate-100 p-0.5 text-xs">
+              {(
+                [
+                  ['autonomous_browser_with_handoff', '浏览器自动'],
+                  ['autonomous_github_api', 'GitHub 提交'],
+                  ['manual', '手动发布'],
+                ] as const
+              ).map(([modeVal, label]) => (
+                <button
+                  key={modeVal}
+                  type="button"
+                  onClick={() => setNewChannel({ ...newChannel, mode: modeVal })}
+                  className={`flex-1 rounded-md py-1.5 font-medium transition ${
+                    newChannel.mode === modeVal ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowNewChannel(false)} className="rounded-lg border px-4 py-2 text-sm">
                 取消
@@ -1969,14 +2180,13 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               </button>
             </div>
           </form>
-        </div>
+        </ModalFrame>
       )}
 
-      {/* Modal: Manual Backfill Channel Post (fallback only; Agent auto-fills on publish) */}
+      {/* Modal: Manual Backfill Channel Post */}
       {publishTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <form onSubmit={handleMarkPublished} className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
-            <h2 className="text-base font-semibold">手动补录发帖记录 · {publishTarget.label}</h2>
+        <ModalFrame title={`手动补录发帖记录 · ${publishTarget.label}`} onClose={() => setPublishTarget(null)}>
+          <form onSubmit={handleMarkPublished} className="space-y-3">
             <p className="rounded-lg bg-slate-50 p-2.5 text-[11px] text-slate-600">
               仅用于补录你自己在外部手动发布的帖子；由 Agent 点击「派发发布」完成的帖子会自动回填链接并开启追踪，无需手填。
             </p>
@@ -1991,8 +2201,12 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
                     <button
                       type="button"
                       onClick={async () => {
-                        await navigator.clipboard.writeText(utm)
-                        onToast('已复制追踪链接')
+                        try {
+                          await navigator.clipboard.writeText(utm)
+                          onToast('已复制追踪链接')
+                        } catch {
+                          onToast('复制失败，请手动选中复制')
+                        }
                       }}
                       className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline"
                     >
@@ -2050,7 +2264,7 @@ export function ProjectDetailPage({ onToast, onGlobalChange }: Props) {
               </button>
             </div>
           </form>
-        </div>
+        </ModalFrame>
       )}
     </div>
   )

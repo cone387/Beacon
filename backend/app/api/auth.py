@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 from typing import Any
 from urllib.parse import urlencode
 
@@ -104,9 +105,11 @@ def _is_valid_api_token(request: Request) -> bool:
     token = settings.beacon_api_token.strip()
     if not token:
         return False
-    auth = request.headers.get("Authorization", "")
-    header_token = request.headers.get("X-Beacon-Token", "")
-    return auth == f"Bearer {token}" or header_token == token
+    auth_b = request.headers.get("Authorization", "").encode("utf-8")
+    header_b = request.headers.get("X-Beacon-Token", "").encode("utf-8")
+    token_b = token.encode("utf-8")
+    expected_bearer_b = f"Bearer {token}".encode("utf-8")
+    return secrets.compare_digest(auth_b, expected_bearer_b) or secrets.compare_digest(header_b, token_b)
 
 
 def require_auth(request: Request) -> dict[str, Any]:

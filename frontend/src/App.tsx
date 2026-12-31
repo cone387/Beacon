@@ -123,7 +123,11 @@ export default function App() {
                 className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
                   health?.feishu_bridge.connected ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
                 }`}
-                title={health?.feishu_bridge.last_error || '飞书长连接交互卡片网关状态'}
+                title={
+                  health?.feishu_bridge.has_error
+                    ? '飞书长连接网关存在异常，请查看服务端日志'
+                    : '飞书长连接交互卡片网关状态'
+                }
               >
                 <span
                   className={`h-2 w-2 rounded-full ${health?.feishu_bridge.connected ? 'bg-emerald-500' : 'bg-slate-400'}`}

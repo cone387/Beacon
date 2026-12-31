@@ -369,7 +369,7 @@ def record_post_snapshot_in_db(
     latest_metric = db.scalar(
         select(MetricSnapshot)
         .where(MetricSnapshot.project_id == post.project_id)
-        .order_by(desc(MetricSnapshot.recorded_at))
+        .order_by(desc(MetricSnapshot.recorded_at), desc(MetricSnapshot.id))
         .limit(1)
     )
     if latest_metric is not None:
